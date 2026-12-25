@@ -122,13 +122,22 @@ namespace SingleBoostr
                     client.Headers[HttpRequestHeader.UserAgent] = "SingleBoostr/3.3 (Steam app catalog updater)";
                     client.Encoding = Encoding.UTF8;
 
+                    bool completed = false;
                     for (int page = 0; page < maxPages; page++)
                     {
-                        string url = "https://api.steampowered.com/IStoreService/GetAppList/v1/"
-                            + "?key=" + Uri.EscapeDataString(apiKey)
-                            + "&max_results=" + pageSize
-                            + "&include_games=true&include_dlc=true&include_software=false&include_videos=false&include_hardware=false"
-                            + "&last_appid=" + lastAppId;
+                        var request = new
+                        {
+                            key = apiKey,
+                            max_results = pageSize,
+                            include_games = true,
+                            include_dlc = true,
+                            include_software = false,
+                            include_videos = false,
+                            include_hardware = false,
+                            last_appid = lastAppId
+                        };
+                        string inputJson = Uri.EscapeDataString(JsonConvert.SerializeObject(request));
+                        string url = "https://partner.steam-api.com/IStoreService/GetAppList/v1/?input_json=" + inputJson;
 
                         string json = await client.DownloadStringTaskAsync(new Uri(url));
                         JObject root = JObject.Parse(json);
@@ -162,13 +171,15 @@ namespace SingleBoostr
                         if (lastToken != null && uint.TryParse(lastToken.ToString(), out returnedLastAppId))
                             pageLastAppId = Math.Max(pageLastAppId, returnedLastAppId);
 
-                        if (!hasMore) break;
+                        if (!hasMore) { completed = true; break; }
                         if (pageLastAppId <= previousLastAppId)
                             throw new InvalidDataException("Steam indicated another page exists but did not return a newer app ID.");
                         lastAppId = pageLastAppId;
                     }
                 }
 
+                if (!completed)
+                    throw new InvalidDataException("Steam app-list pagination exceeded the safety limit. The cached list was not replaced.");
                 if (apps.Count == 0)
                     throw new InvalidDataException("Steam returned an empty app list.");
 
