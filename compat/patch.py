@@ -42,6 +42,11 @@ namespace SingleBoostr
                 {
                     if (smoke)
                     {
+                        var visible = Newtonsoft.Json.JsonConvert.SerializeObject(new { response = new { players = new[] { new { steamid = "42", gameid = "976730", gameextrainfo = "MCC" } } } });
+                        if (!SteamLibrary.DescribeStatus(visible, "42").Contains("976730") ||
+                            SteamLibrary.DescribeStatus(visible, "43").Contains("976730") ||
+                            !SteamLibrary.DescribeStatus(Newtonsoft.Json.JsonConvert.SerializeObject(new { response = new { players = new[] { new { steamid = "42" } } } }), "42").Contains("no visible"))
+                            throw new InvalidOperationException("Profile status test failed");
                         Config.Settings.VACWarningDisplayed = true;
                         var timer = new Timer { Interval = 3000 };
                         home.Shown += (s, e) => timer.Start();
@@ -147,6 +152,21 @@ s=region(s,"            if (!File.Exists(Const.SingleBoostr.IDLER_EXE))","      
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37,37,37), ForeColor = Color.White };
             var refresh = new Button { Text = "Refresh", Location = new Point(340, 117), Size = new Size(92, 27),
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37,37,37), ForeColor = Color.White };
+            var checkStatus = new Button { Text = "Check Steam Status", Location = new Point(615, 119), Size = new Size(195, 35),
+                FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37,37,37), ForeColor = Color.White };
+            PanelIdleStarted.Controls.Add(checkStatus);
+            checkStatus.BringToFront();
+            checkStatus.Click += async (o, a) =>
+            {
+                checkStatus.Enabled = false;
+                try
+                {
+                    var reply = await SteamLibrary.CheckStatus(_loadedAccount);
+                    if (!_appExiting && _activeSession == Session.Idle)
+                        MessageBox.Show(reply + Environment.NewLine + "This checks profile status only. It cannot confirm playtime.", "Steam profile");
+                }
+                finally { if (!_appExiting) checkStatus.Enabled = true; }
+            };
             PanelIdle.Controls.Add(add);
             PanelIdle.Controls.Add(refresh);
             add.Click += async (o, a) => await AddByAppId();
