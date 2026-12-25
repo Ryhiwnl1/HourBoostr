@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -48,14 +49,35 @@ namespace SingleBoostr.Game
                 string directory = AppDomain.CurrentDomain.BaseDirectory;
                 Directory.SetCurrentDirectory(directory);
                 File.WriteAllText(Path.Combine(directory, "steam_appid.txt"), id.ToString());
-                Environment.SetEnvironmentVariable("SteamAppId", id.ToString());
-                Environment.SetEnvironmentVariable("SteamGameId", id.ToString());
+                // Direct launches use the SDK's steam_appid.txt discovery path.
+                // Do not pass launcher context inherited from another game.
+                Environment.SetEnvironmentVariable("SteamAppId", null);
+                Environment.SetEnvironmentVariable("SteamGameId", null);
+                Environment.SetEnvironmentVariable("SteamOverlayGameId", null);
 
+                int session = Process.GetCurrentProcess().SessionId;
+                bool localClient = false;
+                foreach (Process client in Process.GetProcessesByName("steam"))
+                {
+                    using (client)
+                    {
+                        try { if (client.SessionId == session) localClient = true; }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+                if (!localClient)
+                {
+                    Console.WriteLine("ERROR Open Steam on this Windows desktop, sign in and retry. AppID " + id);
+                    return 3;
+                }
                 int result = SteamAPI_InitFlat(error);
                 if (result != 0)
                 {
-                    Console.WriteLine("ERROR Steam initialization failed (" + result + ") " +
-                        (Marshal.PtrToStringAnsi(error) ?? "").Replace('\r', ' ').Replace('\n', ' '));
+                    bool elevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+                    Console.WriteLine("ERROR AppID " + id + " (" + result + ") " +
+                        (Marshal.PtrToStringAnsi(error) ?? "").Replace('\r', ' ').Replace('\n', ' ') +
+                        (elevated ? " Close SingleBoostr and reopen normally without administrator privileges." :
+                        " Start Steam normally under the same Windows user. Launch this game from Steam once, exit it, then retry."));
                     return 3;
                 }
                 initialized = true;
