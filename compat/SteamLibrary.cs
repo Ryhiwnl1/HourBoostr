@@ -170,6 +170,36 @@ namespace SingleBoostr
             return merged.Values.OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
+        internal static string DescribeStatus(string json, string account)
+        {
+            var players = JObject.Parse(json)["response"]?["players"] as JArray;
+            var player = players?.FirstOrDefault(p => (string)p["steamid"] == account);
+            if (player == null) return "Steam returned no matching profile.";
+            string id = (string)player["gameid"];
+            if (string.IsNullOrWhiteSpace(id) || id == "0")
+                return "Steam returned no visible current game. Status can be delayed or private.";
+            return "Steam reports " + ((string)player["gameextrainfo"] ?? "a game") + " (AppID " + id + ").";
+        }
+
+        internal static async Task<string> CheckStatus(ulong account)
+        {
+            try
+            {
+                if (!DetectAccount() || account != AccountId) return "Steam account changed. Stop and refresh.";
+                string key = Environment.GetEnvironmentVariable("STEAM_WEB_API_KEY") ?? "";
+                if (string.IsNullOrWhiteSpace(key) && File.Exists(CachePath)) key = File.ReadAllText(CachePath);
+                key = key.Trim();
+                if (!Regex.IsMatch(key, "^[A-Fa-f0-9]{32}$")) return "Save your Steam Web API key in SteamWebApiKey.txt beside SingleBoostr.exe.";
+                string id = account.ToString(CultureInfo.InvariantCulture);
+                using (var response = await Client.GetAsync("https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?steamids=" + id + "&key=" + key))
+                {
+                    if (!response.IsSuccessStatusCode) return "Steam profile request returned HTTP " + (int)response.StatusCode;
+                    return DescribeStatus(await response.Content.ReadAsStringAsync(), id);
+                }
+            }
+            catch { return "Unable to check Steam profile. Check the key file and connection."; }
+        }
+
         internal static async Task<App> Add(uint id)
         {
             if (id == 0 || AccountId == 0) return null;
