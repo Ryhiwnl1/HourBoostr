@@ -22,6 +22,12 @@ jobs:
       - name: Restore packages
         run: nuget restore "SingleBoostr/SingleBoostr/SingleBoostr.sln" -NonInteractive
 
+      - name: Verify .NET Framework reference assemblies
+        shell: pwsh
+        run: |
+          $refs = "SingleBoostr/SingleBoostr/packages/Microsoft.NETFramework.ReferenceAssemblies.net452.1.0.3/build/.NETFramework/v4.5.2/mscorlib.dll"
+          if (!(Test-Path $refs)) { throw "The .NET Framework 4.5.2 reference assemblies were not restored." }
+
       - name: Build SingleBoostr
         run: msbuild "SingleBoostr/SingleBoostr/SingleBoostr.sln" /m /p:Configuration=Release /p:Platform=x86 /p:RestorePackages=false
 
