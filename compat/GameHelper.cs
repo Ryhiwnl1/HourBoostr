@@ -84,11 +84,15 @@ namespace SingleBoostr.Game
                 IntPtr user = SteamAPI_SteamUser_v023();
                 IntPtr apps = SteamAPI_SteamApps_v009();
                 IntPtr utils = SteamAPI_SteamUtils_v011();
-                if (user == IntPtr.Zero || apps == IntPtr.Zero || utils == IntPtr.Zero ||
-                    !SteamAPI_ISteamUser_BLoggedOn(user) || SteamAPI_ISteamUser_GetSteamID(user) != steamId ||
-                    SteamAPI_ISteamUtils_GetAppID(utils) != id || !SteamAPI_ISteamApps_BIsSubscribedApp(apps, id))
+                string reason = null;
+                if (user == IntPtr.Zero || apps == IntPtr.Zero || utils == IntPtr.Zero) reason = "Steam interfaces unavailable";
+                else if (!SteamAPI_ISteamUser_BLoggedOn(user)) reason = "Steam is offline";
+                else if (SteamAPI_ISteamUser_GetSteamID(user) != steamId) reason = "Steam account changed";
+                else if (SteamAPI_ISteamUtils_GetAppID(utils) != id) reason = "Steam reported a different game ID";
+                else if (!SteamAPI_ISteamApps_BIsSubscribedApp(apps, id)) reason = "Steam did not confirm a license for this account";
+                if (reason != null)
                 {
-                    Console.WriteLine("ERROR Steam did not confirm the signed-in account, app ID and subscription.");
+                    Console.WriteLine("ERROR " + reason + " (AppID " + id + ")");
                     return 4;
                 }
                 using (var parent = Process.GetProcessById(parentId))
