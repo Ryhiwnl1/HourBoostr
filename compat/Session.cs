@@ -55,9 +55,15 @@ sealed class SessionWindow : Form
                 baseline.TryAdd(id,minutes);
                 totals.Items.Add(new ListViewItem(new[]{id.ToString(),game.name ?? "",minutes.ToString(),Delta(baseline[id], minutes)}));
             }
+            if (Console.IsOutputRedirected) {
+                var rows = totals.Items.Cast<ListViewItem>().Select(row =>
+                    string.Join("  |  ", row.SubItems.Cast<ListViewItem.ListViewSubItem>().Select((cell,i) => cell.Text + (i==2 ? " min total" : "")))).ToArray();
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(rows));
+                Console.Out.Flush();
+            }
             check.Text = "Refresh minutes  ·  " + DateTime.Now.ToShortTimeString();
         } catch {
-            if (!finished && !IsDisposed) check.Text = "Steam totals unavailable · Retry";
+            if (!finished && !IsDisposed) check.Text = "Steam totals unavailable · Retry (previous values may be stale)";
         } finally {
             reading = false;
             nextRead = DateTime.UtcNow.AddMinutes(5);
@@ -208,8 +214,8 @@ sealed class SessionWindow : Form
                 if (CanRequest((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,(flags&16)!=0) != (flags == 17)) return 5;
             }
             foreach (int count in new[]{11,32}) {
-                var ids = Enumerable.Range(1,count-1).Select(i=>(uint)i).Prepend(4000u).ToArray();
-                if (!Request(ids).Body.games_played.Select(g=>(uint)g.game_id).SequenceEqual(ids)) return 6;
+                var testIds = Enumerable.Range(1,count-1).Select(i=>(uint)i).Prepend(4000u).ToArray();
+                if (!Request(testIds).Body.games_played.Select(g=>(uint)g.game_id).SequenceEqual(testIds)) return 6;
             }
             if (Delta(50,51)!="+1 min" || Delta(50,50)!="No change yet") return 7;
             var request = Request([240,976730]);

@@ -26,7 +26,7 @@ async function refresh(action){
  el('clock').textContent=[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(x=>String(x).padStart(2,'0')).join(':')
  el('link').textContent='Connected · '+new Date().toLocaleTimeString()
  el('state').textContent=s.state
- el('notice').textContent=s.separate?'Requested games only. Steam activity is unconfirmed.':''
+ el('notice').textContent=s.separate?'Last reported totals and changes since first check. Updates may be delayed. Live activity is unconfirmed.':''
  el('label').textContent=s.separate?'Requested games':'Running helpers'
  list('games',s.games);list('selected',s.selected)
  el('start').disabled=!s.start;el('stop').disabled=!s.stop

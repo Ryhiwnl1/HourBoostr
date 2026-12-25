@@ -201,7 +201,19 @@ s=region(s,"            if (!File.Exists(Const.SingleBoostr.IDLER_EXE))","      
                     string ids = string.Join(",", _appListSelected.Select(game => game.Appid));
                     _remote?.Dispose();
                     _remote = null;
-                    _remote = Process.Start(new ProcessStartInfo(path, _loadedAccount + " " + Process.GetCurrentProcess().Id + " " + ids) { UseShellExecute = false });
+                    _remote = Process.Start(new ProcessStartInfo(path, _loadedAccount + " " + Process.GetCurrentProcess().Id + " " + ids) { UseShellExecute = false, RedirectStandardOutput = true });
+                    _remote.OutputDataReceived += (source,line) =>
+                    {
+                        if (line.Data == null || !line.Data.StartsWith("[")) return;
+                        try
+                        {
+                            var rows = Newtonsoft.Json.JsonConvert.DeserializeObject<string[]>(line.Data);
+                            if (rows != null && rows.Length <= 32)
+                                BeginInvoke(new Action(() => { if (source == _remote) requestedGames = rows; }));
+                        }
+                        catch { }
+                    };
+                    _remote.BeginOutputReadLine();
                 }
                 catch (Exception ex) { MessageBox.Show("Unable to start session. Extract the full ZIP. " + ex.Message); }
             };
