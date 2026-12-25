@@ -183,10 +183,35 @@ s=replace(s,'''            _donation.ShowDialog();''','''            MessageBox.
 s=replace(s,"            Program.Config.Settings.VACWarningDisplayed = true;","            Program.Config.Settings.VACWarningDisplayed = true;\n            Program.Config.SaveSettings();")
 s=region(s,"        private void TmrCheckProcess_Tick","        private void TmrIdleTime_Tick",'''        private void TmrCheckProcess_Tick(object sender, EventArgs e)
         {
-            if (_activeSession != Session.None && _appListActive.Any(a => a.Process == null || a.Process.HasExited))
+            if (_activeSession != Session.Idle) return;
+            var stopped = _appListActive.Where(a => a.Process == null || a.Process.HasExited).ToList();
+            if (stopped.Count == 0) return;
+            foreach (var app in stopped) DropHelper(app);
+            if (_appListActive.Count == 0) StopApps();
+            else DisplayConnections();
+            MessageBox.Show(string.Join(Environment.NewLine, stopped.Select(a => a.GetIdAndName())), "Steam connections ended");
+        }
+
+        private void DisplayConnections()
+        {
+            PanelIdleStartedListGames.Items.Clear();
+            PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(a => "Connected | " + a.GetIdAndName()).Cast<string>().ToArray());
+        }
+
+        private void DropHelper(App app)
+        {
+            _appListActive.Remove(app);
+            if (app.Process != null)
             {
-                StopApps();
-                MessageBox.Show("A Steam helper stopped. The session was stopped rather than automatically restarting a failed connection.", "SingleBoostr");
+                try { if (!app.Process.HasExited) { app.Process.Kill(); app.Process.WaitForExit(2000); } } catch { }
+                app.Process.Dispose();
+                app.Process = null;
+            }
+            string dir;
+            if (_helperDirectories.TryGetValue(app.Appid, out dir))
+            {
+                try { Directory.Delete(dir, true); } catch { }
+                _helperDirectories.Remove(app.Appid);
             }
         }
 
@@ -209,38 +234,49 @@ s=region(s,"        private void StartApps(Session session)","        private as
             ShowWindow(WindowPanel.Loading);
             try
             {
-                foreach (var app in _appListActive)
+                var failures = new List<string>();
+                foreach (var app in _appListActive.ToList())
                 {
-                    ShowLoadingText("Connecting " + app.Name);
-                    string folder = Path.Combine(Path.GetTempPath(), "SingleBoostr-" + Guid.NewGuid().ToString("N"));
-                    Directory.CreateDirectory(folder);
-                    _helperDirectories[app.Appid] = folder;
-                    string name = Const.SingleBoostr.IDLER_EXE;
-                    string executable = Path.Combine(folder, name);
-                    File.Copy(Path.Combine(Application.StartupPath, name), executable);
-                    File.Copy(Path.Combine(Application.StartupPath, "steam_api64.dll"), Path.Combine(folder, "steam_api64.dll"));
-                    app.Process = new Process { StartInfo = new ProcessStartInfo
+                    try
                     {
-                        FileName = executable, WorkingDirectory = folder,
-                        Arguments = app.Appid + " " + Process.GetCurrentProcess().Id + " " + _loadedAccount,
-                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
-                    } };
-                    if (!app.Process.Start()) throw new InvalidOperationException("Unable to launch game helper.");
-                    var line = app.Process.StandardOutput.ReadLineAsync();
-                    if (await Task.WhenAny(line, Task.Delay(15000)) != line)
-                        throw new InvalidOperationException("Steam connection timed out for " + app.Name);
-                    string reply = await line;
-                    if (reply != "READY" || app.Process.HasExited)
-                        throw new InvalidOperationException(app.Name + ": " + (reply ?? "Steam helper exited without confirming a connection."));
-                    if (_appExiting) return;
+                        ShowLoadingText("Connecting " + app.Name);
+                        string folder = Path.Combine(Path.GetTempPath(), "SingleBoostr-" + Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(folder);
+                        _helperDirectories[app.Appid] = folder;
+                        string name = Const.SingleBoostr.IDLER_EXE;
+                        string executable = Path.Combine(folder, name);
+                        File.Copy(Path.Combine(Application.StartupPath, name), executable);
+                        File.Copy(Path.Combine(Application.StartupPath, "steam_api64.dll"), Path.Combine(folder, "steam_api64.dll"));
+                        app.Process = new Process { StartInfo = new ProcessStartInfo
+                        {
+                            FileName = executable, WorkingDirectory = folder,
+                            Arguments = app.Appid + " " + Process.GetCurrentProcess().Id + " " + _loadedAccount,
+                            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+                        } };
+                        if (!app.Process.Start()) throw new InvalidOperationException("Unable to launch game helper.");
+                        var line = app.Process.StandardOutput.ReadLineAsync();
+                        if (await Task.WhenAny(line, Task.Delay(15000)) != line)
+                            throw new InvalidOperationException("Steam connection timed out for " + app.Name);
+                        string reply = await line;
+                        if (reply != "READY" || app.Process.HasExited)
+                            throw new InvalidOperationException(app.Name + ": " + (reply ?? "Steam helper exited without confirming a connection."));
+                        if (_appExiting) return;
+                    }
+                    catch (Exception problem)
+                    {
+                        if (_appExiting) return;
+                        failures.Add(app.GetIdAndName() + " — " + problem.Message);
+                        DropHelper(app);
+                    }
                 }
+                if (_appListActive.Count == 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
                 _idleTimeStarted = DateTime.Now;
                 _activeSession = session;
-                PanelIdleStartedListGames.Items.Clear();
-                PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(a => a.GetIdAndName()).Cast<string>().ToArray());
+                DisplayConnections();
                 ShowWindow(WindowPanel.IdleStarted);
                 TmrIdleTime.Start();
                 TmrCheckProcess.Start();
+                if (failures.Count > 0) MessageBox.Show(string.Join(Environment.NewLine, failures), "Skipped games — other connections remain open");
             }
             catch (Exception ex)
             {
@@ -261,18 +297,7 @@ s=region(s,"        private void StartApps(Session session)","        private as
             TmrCheckProcess.Stop();
             TmrRestartApp.Stop();
             TmrIdleTime.Stop();
-            foreach (var app in _appListActive.ToList())
-            {
-                if (app.Process != null)
-                {
-                    try { if (!app.Process.HasExited) { app.Process.Kill(); app.Process.WaitForExit(2000); } } catch { }
-                    app.Process.Dispose();
-                    app.Process = null;
-                }
-            }
-            foreach (string dir in _helperDirectories.Values)
-                try { Directory.Delete(dir, true); } catch { }
-            _helperDirectories.Clear();
+            foreach (var app in _appListActive.ToList()) DropHelper(app);
             PanelIdleStartedLblIdleTime.Text = "You've been idling for 00:00:00:00";
             PanelIdleStartedListGames.Items.Clear();
             _appListActive.Clear();
@@ -327,7 +352,16 @@ s=region(s,"        private async Task<int> GetAppList()","        private void 
                 MessageBox.Show("Type the numeric AppID in the search box, then click Add AppID.", "SingleBoostr");
                 return;
             }
-            if (_appList.Any(a => a.Appid == id) || _appListSelected.Any(a => a.Appid == id)) return;
+            var existing = _appListSelected.Concat(_appList).FirstOrDefault(a => a.Appid == id);
+            if (existing != null)
+            {
+                _appList.Remove(existing);
+                if (!_appListSelected.Contains(existing)) _appListSelected.Add(existing);
+                PanelIdleTxtSearch.Clear();
+                RefreshGameList();
+                PanelIdleListGamesSelected.TopIndex = _appListSelected.IndexOf(existing);
+                return;
+            }
             try
             {
                 var app = await SteamLibrary.Add(id);
@@ -335,6 +369,7 @@ s=region(s,"        private async Task<int> GetAppList()","        private void 
                 _appListSelected.Add(app);
                 PanelIdleTxtSearch.Clear();
                 RefreshGameList();
+                PanelIdleListGamesSelected.TopIndex = _appListSelected.Count - 1;
                 SetUserInfo();
             }
             catch (Exception ex) { MessageBox.Show("Unable to save app: " + ex.Message, "SingleBoostr"); }
