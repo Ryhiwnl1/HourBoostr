@@ -1,0 +1,97 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace SingleBoostr.Game
+{
+    internal static class Program
+    {
+        // Use the Steamworks SDK flat C exports rather than old private client vtables.
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int SteamAPI_InitFlat(IntPtr error);
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern void SteamAPI_Shutdown();
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern void SteamAPI_RunCallbacks();
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr SteamAPI_SteamApps_v009();
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool SteamAPI_ISteamApps_BIsSubscribedApp(IntPtr self, uint appid);
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr SteamAPI_SteamUtils_v011();
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern uint SteamAPI_ISteamUtils_GetAppID(IntPtr self);
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr SteamAPI_SteamUser_v023();
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool SteamAPI_ISteamUser_BLoggedOn(IntPtr self);
+        [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern ulong SteamAPI_ISteamUser_GetSteamID(IntPtr self);
+
+        private static int Main(string[] args)
+        {
+            uint id;
+            int parentId;
+            ulong steamId;
+            if (args.Length != 3 || !uint.TryParse(args[0], out id) || id == 0 ||
+                !int.TryParse(args[1], out parentId) || !ulong.TryParse(args[2], out steamId))
+            { Console.WriteLine("ERROR Invalid startup arguments"); return 2; }
+            bool initialized = false;
+            var error = Marshal.AllocHGlobal(1024);
+            try
+            {
+                for (int i = 0; i < 1024; ++i) Marshal.WriteByte(error, i, 0);
+                string directory = AppDomain.CurrentDomain.BaseDirectory;
+                Directory.SetCurrentDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "steam_appid.txt"), id.ToString());
+                Environment.SetEnvironmentVariable("SteamAppId", id.ToString());
+                Environment.SetEnvironmentVariable("SteamGameId", id.ToString());
+
+                int result = SteamAPI_InitFlat(error);
+                if (result != 0)
+                {
+                    Console.WriteLine("ERROR Steam initialization failed (" + result + ") " +
+                        (Marshal.PtrToStringAnsi(error) ?? "").Replace('\r', ' ').Replace('\n', ' '));
+                    return 3;
+                }
+                initialized = true;
+                IntPtr user = SteamAPI_SteamUser_v023();
+                IntPtr apps = SteamAPI_SteamApps_v009();
+                IntPtr utils = SteamAPI_SteamUtils_v011();
+                if (user == IntPtr.Zero || apps == IntPtr.Zero || utils == IntPtr.Zero ||
+                    !SteamAPI_ISteamUser_BLoggedOn(user) || SteamAPI_ISteamUser_GetSteamID(user) != steamId ||
+                    SteamAPI_ISteamUtils_GetAppID(utils) != id || !SteamAPI_ISteamApps_BIsSubscribedApp(apps, id))
+                {
+                    Console.WriteLine("ERROR Steam did not confirm the signed-in account, app ID and subscription.");
+                    return 4;
+                }
+                using (var parent = Process.GetProcessById(parentId))
+                {
+                    if (parent.HasExited) return 5;
+                    Console.WriteLine("READY");
+                    Console.Out.Flush();
+                    while (!parent.HasExited && SteamAPI_ISteamUser_BLoggedOn(user))
+                    {
+                        SteamAPI_RunCallbacks();
+                        Thread.Sleep(500);
+                    }
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("ERROR " + ex.GetType().Name + ": " + ex.Message.Replace('\r', ' ').Replace('\n', ' '));
+                return 6;
+            }
+            finally
+            {
+                if (initialized) SteamAPI_Shutdown();
+                Marshal.FreeHGlobal(error);
+            }
+        }
+    }
+}
