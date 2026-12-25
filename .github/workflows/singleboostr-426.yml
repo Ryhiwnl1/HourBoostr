@@ -28,11 +28,11 @@ jobs:
       - uses: NuGet/setup-nuget@v2
       - name: Patch and compile Windows application
         run: |
-          python compat/patch.py upstream
+          python -X utf8 compat/patch.py upstream
           if ($LASTEXITCODE) { throw "Patch failed" }
           $root = "upstream/Source - OLD"
-          $home = "$root/SingleBoostr/Ui/AppHome.cs"
-          (Get-Content $home -Raw).Replace("Path.Combine(Application.StartupPath", "Path.Combine(System.Windows.Forms.Application.StartupPath") | Set-Content $home -Encoding utf8BOM
+          $homeSource = "$root/SingleBoostr/Ui/AppHome.cs"
+          (Get-Content $homeSource -Raw).Replace("Path.Combine(Application.StartupPath", "Path.Combine(System.Windows.Forms.Application.StartupPath") | Set-Content $homeSource -Encoding utf8BOM
           foreach ($project in 'SingleBoostr.Core','SingleBoostr') {
             nuget restore "$root/$project/packages.config" -PackagesDirectory "$root/packages" -NonInteractive
             if ($LASTEXITCODE) { throw "Restore failed" }
