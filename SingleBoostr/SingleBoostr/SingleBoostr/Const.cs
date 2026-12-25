@@ -11,6 +11,7 @@ namespace SingleBoostr
     {
         public const string GAME_EXE = "SingleBoostr.Game.exe";
         public const string APP_LIST = "AppList.json";
+        public const string STEAM_API_KEY_FILE = "SteamWebApiKey.txt";
         public const string SETTINGS_FILE = "Settings.json";
         public const string GITHUB_PROFILE_URL = "https://github.com/Ezzpify/";
         public const string GITHUB_REPO_URL = "https://github.com/Ezzpify/HourBoostr/";
