@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE) { throw "Build failed" }
           New-Item -ItemType Directory -Path dist
           Copy-Item "$root/build/*.dll","$root/build/SingleBoostr.exe","$root/build/SingleBoostr.exe.config" dist
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist/SingleBoostr.Game.exe compat/GameHelper.cs
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist\SingleBoostr.Game.exe compat\GameHelper.cs
           if ($LASTEXITCODE) { throw "Helper failed" }
           Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist
           Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
