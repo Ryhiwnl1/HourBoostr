@@ -103,6 +103,9 @@ namespace SingleBoostr.Game
                     while (!parent.HasExited && SteamAPI_ISteamUser_BLoggedOn(user))
                     {
                         SteamAPI_RunCallbacks();
+                        if (SteamAPI_ISteamUser_GetSteamID(user) != steamId ||
+                            SteamAPI_ISteamUtils_GetAppID(utils) != id ||
+                            !SteamAPI_ISteamApps_BIsSubscribedApp(apps, id)) return 4;
                         Thread.Sleep(500);
                     }
                 }

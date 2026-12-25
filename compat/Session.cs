@@ -7,6 +7,7 @@ using System.Windows.Forms;
 using System.Drawing;
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,6 +24,46 @@ sealed class SessionWindow : Form
     readonly uint[] apps;
     readonly ulong account;
     readonly Process parent;
+    readonly ListView totals = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+    readonly Button check = new() { Dock = DockStyle.Bottom, Height = 38, Text = "Refresh minutes", Enabled = false };
+    readonly Button end = new() { Dock = DockStyle.Bottom, Height = 38, Text = "Stop games and check minutes", Enabled = false };
+    readonly Dictionary<uint,int> baseline = new();
+    bool reading, stopped;
+    DateTime nextRead = DateTime.MaxValue;
+    static string Delta(int original, int now) => now > original ? "+" + (now-original) + " min" : now == original ? "No change yet" : "Total decreased";
+    async Task ReadMinutes()
+    {
+        if (reading || finished || !signedIn) return;
+        reading = true;
+        check.Enabled = false;
+        check.Text = "Checking Steam…";
+        try {
+            var player = client.GetHandler<SteamUnifiedMessages>()!.CreateService<SteamKit2.Internal.Player>();
+            var query = new CPlayer_GetOwnedGames_Request { steamid = account, include_appinfo = true, include_played_free_games = true };
+            query.appids_filter.AddRange(apps);
+            var response = await player.GetOwnedGames(query).ToTask().WaitAsync(TimeSpan.FromSeconds(15));
+            if (finished || IsDisposed) return;
+            if (response.Result != EResult.OK) throw new InvalidOperationException();
+            var games = response.Body.games.ToDictionary(g => (uint)g.appid);
+            totals.Items.Clear();
+            foreach (var id in apps) {
+                if (!games.TryGetValue(id, out var game)) {
+                    totals.Items.Add(new ListViewItem(new[]{id.ToString(), "Not returned by Steam", "—", "Unknown"}));
+                    continue;
+                }
+                int minutes = (int)game.playtime_forever;
+                baseline.TryAdd(id,minutes);
+                totals.Items.Add(new ListViewItem(new[]{id.ToString(),game.name ?? "",minutes.ToString(),Delta(baseline[id], minutes)}));
+            }
+            check.Text = "Refresh minutes  ·  " + DateTime.Now.ToShortTimeString();
+        } catch {
+            if (!finished && !IsDisposed) check.Text = "Steam totals unavailable · Retry";
+        } finally {
+            reading = false;
+            nextRead = DateTime.UtcNow.AddMinutes(5);
+            if (!finished && !IsDisposed) { check.Enabled = true; end.Enabled = !stopped && sent; }
+        }
+    }
     bool sent, finished, signedIn, blocked;
     DateTime readyAt;
     static bool CanRequest(bool signed, bool busy, bool requested, bool ended, bool settled)
@@ -43,12 +84,28 @@ sealed class SessionWindow : Form
         callbacks = new CallbackManager(client);
         user = client.GetHandler<SteamUser>()!;
         Text = "SingleBoostr | No-install";
-        ClientSize = new Size(490,495);
+        ClientSize = new Size(665,645);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 11);
         BackColor = Color.FromArgb(30,30,34); ForeColor = Color.White;
         stop.BackColor = Color.FromArgb(126,50,150); stop.FlatStyle = FlatStyle.Flat;
         Controls.Add(code); Controls.Add(status); Controls.Add(stop);
+        totals.Columns.Add("AppID",90);
+        totals.Columns.Add("Game",275);
+        totals.Columns.Add("Total min",95);
+        totals.Columns.Add("Since first check",170);
+        foreach (var id in apps) totals.Items.Add(new ListViewItem(new[]{id.ToString(),"Requested","—","Checking"}));
+        Controls.Add(end); Controls.Add(check);
+        check.Click += async (_,_) => await ReadMinutes();
+        end.Click += async (_,_) => {
+            stopped = true;
+            end.Enabled = false;
+            if (sent && !blocked) client.Send(Request([]));
+            sent = false;
+            status.Text = "Stopped. Steam totals may update later. Refresh to check again.";
+            await Task.Delay(3000);
+            if (!finished) await ReadMinutes();
+        };
         stop.Click += (_,_) => Close();
         FormClosing += (_,_) => Finish("Stopped");
         callbacks.Subscribe<SteamClient.ConnectedCallback>(connected => { _ = StartLogin(); });
@@ -64,11 +121,12 @@ sealed class SessionWindow : Form
         });
         callbacks.Subscribe<SteamUser.PlayingSessionStateCallback>(state => {
             if (finished) return;
+            if (stopped) return;
             bool wasBlocked = blocked;
             blocked = state.PlayingBlocked;
             if (blocked) {
                 sent = false;
-                code.Controls.Clear();
+                end.Enabled = false;
                 status.Text = "Paused. Steam reports another client playing" +
                     (state.PlayingAppID == 0 ? "." : " AppID " + state.PlayingAppID + ".") +
                     "\nWaiting for the other session to end. Close here to cancel.";
@@ -79,16 +137,19 @@ sealed class SessionWindow : Form
         });
         timer.Tick += (_,_) => {
             try {
-                Text = finished ? "Session ended" : blocked ? "Paused by Steam" : sent ? "Request sent" : signedIn ? "Checking Steam" : "Awaiting sign-in";
+                Text = finished ? "Session ended" : stopped ? "Stopped" : blocked ? "Paused by Steam" : sent ? "Request sent" : signedIn ? "Checking Steam" : "Awaiting sign-in";
                 if (parent.HasExited) { Close(); return; }
                 if (!signedIn && DateTime.UtcNow > deadline) { Finish("Sign-in timed out. Close and retry."); return; }
                 for (int n=0;n<40 && !finished && callbacks.RunCallbacks();n++) {}
-                if (CanRequest(signedIn, blocked, sent, finished, DateTime.UtcNow >= readyAt)) {
+                if (signedIn && !finished && DateTime.UtcNow >= nextRead && !reading) _ = ReadMinutes();
+                if (!stopped && CanRequest(signedIn, blocked, sent, finished, DateTime.UtcNow >= readyAt)) {
                     client.Send(Request(apps));
                     sent = true;
-                    status.Text = "Request sent for AppIDs " + string.Join(", ", apps) + ".\nActivity unconfirmed. Use Check Steam Status in SingleBoostr.";
-                    code.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-                        Text = "Keep both windows open.\nSteam controls profile status and playtime.\nStop here before playing on another device." });
+                    status.Text = "Requested " + apps.Length + " games together. Steam may update totals after stopping.\nChanges are account-wide and do not confirm live activity.";
+                    code.Controls.Clear();
+                    code.Controls.Add(totals);
+                    end.Enabled = true;
+                    _ = ReadMinutes();
                 }
             } catch { Finish("Steam connection error. Close and try again."); }
         };
@@ -146,6 +207,11 @@ sealed class SessionWindow : Form
             for (int flags = 0; flags < 32; flags++) {
                 if (CanRequest((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,(flags&16)!=0) != (flags == 17)) return 5;
             }
+            foreach (int count in new[]{11,32}) {
+                var ids = Enumerable.Range(1,count-1).Select(i=>(uint)i).Prepend(4000u).ToArray();
+                if (!Request(ids).Body.games_played.Select(g=>(uint)g.game_id).SequenceEqual(ids)) return 6;
+            }
+            if (Delta(50,51)!="+1 min" || Delta(50,50)!="No change yet") return 7;
             var request = Request([240,976730]);
             return request.Body.games_played.Select(x=>x.game_id).SequenceEqual(new ulong[]{240,976730}) && Request([]).Body.games_played.Count==0 ? 0 : 1;
         }

@@ -168,7 +168,7 @@ s=region(s,"            if (!File.Exists(Const.SingleBoostr.IDLER_EXE))","      
                 }
                 finally { if (!_appExiting) checkStatus.Enabled = true; }
             };
-            var remote = new Button { Text = "No-install", Location = new Point(620, 83), Size = new Size(135, 30),
+            var remote = new Button { Text = "No-install (1-32)", Location = new Point(620, 83), Size = new Size(135, 30),
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(127,48,168), ForeColor = Color.White };
             PanelIdle.Controls.Add(remote);
             remote.BringToFront();
@@ -253,7 +253,7 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
         private void DisplayConnections()
         {
             PanelIdleStartedListGames.Items.Clear();
-            PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(a => "Connected | " + a.GetIdAndName()).Cast<string>().ToArray());
+            PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(a => "Helper only | " + a.GetIdAndName()).Cast<string>().ToArray());
         }
 
         private void DropHelper(App app)
