@@ -134,6 +134,7 @@ p="SingleBoostr/Ui/AppHome.cs"
 s=read(p)
 s=replace(s,"        private bool _appCountWarningDisplayed;","""        private bool _appCountWarningDisplayed;
         private bool _startingHelpers;
+        private Process _remote;
         private ulong _loadedAccount;
         private readonly Dictionary<uint, string> _helperDirectories = new Dictionary<uint, string>();
         internal bool StartupCompleted { get; private set; }""")
@@ -166,6 +167,43 @@ s=region(s,"            if (!File.Exists(Const.SingleBoostr.IDLER_EXE))","      
                         MessageBox.Show(reply + Environment.NewLine + "This checks profile status only. It cannot confirm playtime.", "Steam profile");
                 }
                 finally { if (!_appExiting) checkStatus.Enabled = true; }
+            };
+            var remote = new Button { Text = "No-install", Location = new Point(620, 83), Size = new Size(135, 30),
+                FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(127,48,168), ForeColor = Color.White };
+            PanelIdle.Controls.Add(remote);
+            remote.BringToFront();
+            var profile = new Button { Text = "Check Steam Status", Location = new Point(435, 83), Size = new Size(175, 30),
+                FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37,37,37), ForeColor = Color.White };
+            PanelIdle.Controls.Add(profile);
+            profile.BringToFront();
+            profile.Click += async (o,a) =>
+            {
+                profile.Enabled = false;
+                try
+                {
+                    string info = await SteamLibrary.CheckStatus(_loadedAccount);
+                    if (!_appExiting) MessageBox.Show(info + Environment.NewLine + "Profile status does not confirm playtime.", "Steam profile");
+                }
+                finally { if (!_appExiting) profile.Enabled = true; }
+            };
+            remote.Click += (o,a) =>
+            {
+                if (_activeSession != Session.None || _startingHelpers || (_remote != null && !_remote.HasExited))
+                { MessageBox.Show("Stop the existing session first."); return; }
+                if (_appListSelected.Count < 1 || _appListSelected.Count > 32)
+                { MessageBox.Show("Select 1 to 32 games you own."); return; }
+                if (!SteamLibrary.DetectAccount() || _loadedAccount != SteamLibrary.AccountId)
+                { MessageBox.Show("Sign in to Steam and refresh first."); return; }
+                if (MessageBox.Show("Open a separate Steam session for the selected games? Only approve your own sign-in. Steam prohibits automated playtime inflation and may restrict your account.", "No-install", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                try
+                {
+                    string path = Path.Combine(System.Windows.Forms.Application.StartupPath, "Session", "SingleBoostr.Session.exe");
+                    string ids = string.Join(",", _appListSelected.Select(game => game.Appid));
+                    _remote?.Dispose();
+                    _remote = null;
+                    _remote = Process.Start(new ProcessStartInfo(path, _loadedAccount + " " + Process.GetCurrentProcess().Id + " " + ids) { UseShellExecute = false });
+                }
+                catch (Exception ex) { MessageBox.Show("Unable to start session. Extract the full ZIP. " + ex.Message); }
             };
             PanelIdle.Controls.Add(add);
             PanelIdle.Controls.Add(refresh);
@@ -238,6 +276,7 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
         private void TmrRestartApp_Tick(object sender, EventArgs e) { TmrRestartApp.Stop(); }''')
 s=region(s,"        private void StartApps(Session session)","        private async void StartCardsFarming",'''        private async void StartApps(Session session)
         {
+            if (_remote != null && !_remote.HasExited) { MessageBox.Show("Close the No-install window first."); return; }
             if (_startingHelpers || _appListActive.Count == 0) return;
             if (session != Session.Idle) return;
             if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
