@@ -24,6 +24,30 @@ jobs:
           ref: ea51b029a5dbcb47a99d3c1fac930b811672ed32
           path: sdk
           persist-credentials: false
+      - name: Build and test optional no-install session
+        run: |
+          New-Item -ItemType Directory session
+          Copy-Item compat/Session.cs session/
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net10.0-windows</TargetFramework>
+              <UseWindowsForms>true</UseWindowsForms>
+              <Nullable>enable</Nullable>
+              <AssemblyName>SingleBoostr.Session</AssemblyName>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="SteamKit2" Version="3.4.0" />
+              <PackageReference Include="QRCoder" Version="1.7.0" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content session/Session.csproj
+          dotnet publish session/Session.csproj -c Release -r win-x64 --self-contained true -o dist/Session
+          if ($LASTEXITCODE) { throw "Session build failed" }
+          $test = Start-Process "$pwd/dist/Session/SingleBoostr.Session.exe" -ArgumentList '--test' -PassThru
+          if (!$test.WaitForExit(20000)) { $test.Kill(); throw "Session test timed out" }
+          if ($test.ExitCode -ne 0) { throw "Session test failed" }
       - uses: microsoft/setup-msbuild@v2
       - uses: NuGet/setup-nuget@v2
       - name: Patch and compile Windows application
@@ -39,7 +63,7 @@ jobs:
           }
           msbuild "$root/SingleBoostr/SingleBoostr.csproj" /p:Configuration=Release /p:Platform=AnyCPU /verbosity:minimal
           if ($LASTEXITCODE) { throw "Build failed" }
-          New-Item -ItemType Directory -Path dist
+          New-Item -ItemType Directory -Path dist -Force
           Copy-Item "$root/build/*.dll","$root/build/SingleBoostr.exe","$root/build/SingleBoostr.exe.config" dist
           & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist\SingleBoostr.Game.exe compat\GameHelper.cs
           if ($LASTEXITCODE) { throw "Helper failed" }
@@ -58,7 +82,13 @@ jobs:
           SteamWebApiKey.txt beside SingleBoostr.exe and paste only your own Steam Web API key.
           Keep it private. Click Refresh. To add a title manually, enter the numeric Steam AppID
           in search and click Add AppID. Installed and manual entries may not belong to the active account.
-          No game installation is required by this app for owned or manual entries.
+          Select up to 32 games you own and click No-install. Approve your own sign-in
+          with Steam Guard. No credentials are saved. Stop here before playing elsewhere.
+          A request does not confirm profile visibility, a Library running label or hours.
+          No-install uses SteamKit2 (LGPL-2.1) and QRCoder (MIT) in the Session folder.
+          https://github.com/SteamRE/SteamKit/tree/3.4.0
+          https://github.com/codebude/QRCoder/tree/v1.7.0
+          Local mode uses the desktop client's Steamworks connection.
           A connection requires Steam to confirm your account and license. "Connected"
           means a local Steam connection only. Choose Check Steam Status to query the
           profile game through your Web API key. Playtime credit is not guaranteed.
