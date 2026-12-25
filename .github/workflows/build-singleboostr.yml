@@ -1,0 +1,35 @@
+name: Build SingleBoostr
+
+on:
+  push:
+    branches:
+      - singleboostr-3.3-steam-compat
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore packages
+        run: nuget restore "SingleBoostr/SingleBoostr/SingleBoostr.sln" -NonInteractive
+
+      - name: Build SingleBoostr
+        run: msbuild "SingleBoostr/SingleBoostr/SingleBoostr.sln" /m /p:Configuration=Release /p:Platform=x86 /p:RestorePackages=false
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: SingleBoostr-3.3-build
+          path: |
+            SingleBoostr/SingleBoostr/SingleBoostr/bin/x86/Release/**
+          if-no-files-found: error
+          retention-days: 14
