@@ -23,7 +23,10 @@ sealed class SessionWindow : Form
     readonly uint[] apps;
     readonly ulong account;
     readonly Process parent;
-    bool sent, finished;
+    bool sent, finished, signedIn, blocked;
+    DateTime readyAt;
+    static bool CanRequest(bool signed, bool busy, bool requested, bool ended, bool settled)
+        => signed && !busy && !requested && !ended && settled;
     DateTime deadline = DateTime.UtcNow.AddMinutes(3);
 
     static ClientMsgProtobuf<CMsgClientGamesPlayed> Request(uint[] ids)
@@ -55,17 +58,37 @@ sealed class SessionWindow : Form
             if (finished) return;
             if (x.Result != EResult.OK) { Finish("Steam sign-in failed: " + x.Result); return; }
             if (client.SteamID?.ConvertToUInt64() != account) { Finish("Wrong Steam account. No games requested."); return; }
-            client.Send(Request(apps));
-            sent = true;
-            status.Text = "Connected to Steam. Requested AppIDs " + string.Join(", ", apps);
-            code.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-                Text = "Keep this window open.\nSteam controls profile status and playtime.\nStop here before playing on another device." });
+            signedIn = true;
+            readyAt = DateTime.UtcNow.AddSeconds(4);
+            if (!blocked) status.Text = "Signed in. Checking for other Steam sessions…";
+        });
+        callbacks.Subscribe<SteamUser.PlayingSessionStateCallback>(state => {
+            if (finished) return;
+            bool wasBlocked = blocked;
+            blocked = state.PlayingBlocked;
+            if (blocked) {
+                sent = false;
+                code.Controls.Clear();
+                status.Text = "Paused. Steam reports another client playing" +
+                    (state.PlayingAppID == 0 ? "." : " AppID " + state.PlayingAppID + ".") +
+                    "\nWaiting for the other session to end. Close here to cancel.";
+            } else if (wasBlocked && signedIn) {
+                readyAt = DateTime.UtcNow.AddSeconds(4);
+                status.Text = "Other session ended. Checking Steam…";
+            }
         });
         timer.Tick += (_,_) => {
             try {
                 if (parent.HasExited) { Close(); return; }
-                if (!sent && DateTime.UtcNow > deadline) { Finish("Sign-in timed out. Close and retry."); return; }
+                if (!signedIn && DateTime.UtcNow > deadline) { Finish("Sign-in timed out. Close and retry."); return; }
                 for (int n=0;n<40 && !finished && callbacks.RunCallbacks();n++) {}
+                if (CanRequest(signedIn, blocked, sent, finished, DateTime.UtcNow >= readyAt)) {
+                    client.Send(Request(apps));
+                    sent = true;
+                    status.Text = "Request sent for AppIDs " + string.Join(", ", apps) + ".\nActivity unconfirmed. Use Check Steam Status in SingleBoostr.";
+                    code.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+                        Text = "Keep both windows open.\nSteam controls profile status and playtime.\nStop here before playing on another device." });
+                }
             } catch { Finish("Steam connection error. Close and try again."); }
         };
         Shown += (_,_) => {
@@ -111,7 +134,7 @@ sealed class SessionWindow : Form
         if (finished) return;
         finished = true; timer.Stop(); cancel.Cancel(); ClearCode();
         code.Controls.Clear(); status.Text = reason;
-        try { if (sent) client.Send(Request([])); user.LogOff(); } catch {}
+        try { if (sent && !blocked) client.Send(Request([])); user.LogOff(); } catch {}
         try { client.Disconnect(); } catch {}
     }
 
@@ -119,6 +142,9 @@ sealed class SessionWindow : Form
     static int Main(string[] args)
     {
         if (args.SequenceEqual(new[]{"--test"})) {
+            for (int flags = 0; flags < 32; flags++) {
+                if (CanRequest((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,(flags&16)!=0) != (flags == 17)) return 5;
+            }
             var request = Request([240,976730]);
             return request.Body.games_played.Select(x=>x.game_id).SequenceEqual(new ulong[]{240,976730}) && Request([]).Body.games_played.Count==0 ? 0 : 1;
         }
