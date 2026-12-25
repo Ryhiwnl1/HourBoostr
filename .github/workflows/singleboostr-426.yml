@@ -46,11 +46,54 @@ jobs:
           Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist
           Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
           Copy-Item upstream/LICENSE dist
+          # AutoMapper is used by the abandoned SteamWebAPI2 path only.
+          Remove-Item dist/AutoMapper.dll -ErrorAction SilentlyContinue
+          if (Test-Path dist/AutoMapper.dll) { throw "Unexpected legacy dependency" }
+          foreach ($file in 'SingleBoostr.exe','SingleBoostr.Game.exe','SingleBoostr.Core.dll','steam_api64.dll','Newtonsoft.Json.dll') {
+            if (!(Test-Path "dist/$file")) { throw "Missing $file" }
+          }
+          @'
+          Extract the entire ZIP to a new folder. Open Steam, sign in, then open SingleBoostr.exe.
+          The Idle screen can show installed games without a key. For owned games, create
+          SteamWebApiKey.txt beside SingleBoostr.exe and paste only your own Steam Web API key.
+          Keep it private. Click Refresh. To add a title manually, enter the numeric Steam AppID
+          in search and click Add AppID. Installed and manual entries may not belong to the active account.
+          This preview does not support legacy cards, chat, automatic restarts or old update checks.
+          Steam prohibits automated playtime inflation and may restrict accounts.
+          Source and build instructions: https://github.com/Ryhiwnl1/HourBoostr/tree/singleboostr-4.2.6-compat/compat
+          Base: Fallox-Developments/HourBoostr 18fdcf4646b364737143a5cc56a6ed513f7d256d
+          See .github/workflows/singleboostr-426.yml for pinned inputs and exact commands.
+          '@ | Set-Content dist/README.txt
       - name: Check startup without Steam or API credentials
         run: |
           $p = Start-Process "$pwd/dist/SingleBoostr.exe" -ArgumentList '--smoke-test' -PassThru
           if (!$p.WaitForExit(30000)) { $p.Kill(); throw "Startup timed out" }
           if ($p.ExitCode -ne 0) { throw "Startup failed with code $($p.ExitCode)" }
+      - name: Check local Steam manifest parsing and cache fallback
+        run: |
+          @'
+          $ErrorActionPreference = 'Stop'
+          $root = "$pwd/dist"
+          $fixture = Join-Path $env:RUNNER_TEMP 'SteamFixture'
+          New-Item -ItemType Directory -Path "$fixture/steamapps" -Force
+          '"AppState" { "appid" "12345" "name" "Fixture Game" }' | Set-Content "$fixture/steamapps/appmanifest_12345.acf" -Encoding ASCII
+          $key = 'HKCU:/Software/Valve/Steam'
+          if (Test-Path $key) { throw "Expected clean hosted runner" }
+          try {
+            New-Item "$key/ActiveProcess" -Force
+            New-ItemProperty $key -Name SteamPath -Value $fixture
+            New-ItemProperty "$key/ActiveProcess" -Name ActiveUser -PropertyType DWord -Value 42
+            [Environment]::CurrentDirectory = $fixture
+            '[{"Appid":77,"Name":"Offline Game"}]' | Set-Content "$fixture/owned-76561197960265770.json" -Encoding ASCII
+            $asm = [Reflection.Assembly]::LoadFrom("$root/SingleBoostr.exe")
+            $loader = $asm.GetType("SingleBoostr.SteamLibrary").GetMethod("Load", [Reflection.BindingFlags]"NonPublic,Static")
+            $games = $loader.Invoke($null, @($true)).GetAwaiter().GetResult()
+            if ($games.Count -ne 2 -or $games[0].Name -ne 'Fixture Game [installed]' -or $games[1].Name -ne 'Offline Game') { throw "Library test failed" }
+          } finally {
+            Remove-Item $key -Recurse -Force
+          }
+          '@ | Set-Content test-library.ps1
+          & "$env:WINDIR/SysWOW64/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -File ./test-library.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: SingleBoostr-Windows-x64
