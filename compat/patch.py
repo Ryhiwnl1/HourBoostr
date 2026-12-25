@@ -442,7 +442,9 @@ s=region(s,"        private void SetUserInfo()","        private void ExitApplic
 s=replace(s,"            Program.Config.ShowDialog();","            Program.Config.ShowDialog();")
 s=replace(s,"            return await wc.DownloadStringTaskAsync(url);","            try { return await wc.DownloadStringTaskAsync(url); } catch (WebException) { return string.Empty; }")
 s=replace(s,"            return await wc.DownloadDataTaskAsync(url);","            try { return await wc.DownloadDataTaskAsync(url); } catch (WebException) { return null; }")
-# Old game list sorting expects a name.
+s=replace(s,'        private bool _startingHelpers;', (here/'Dashboard.cs.txt').read_text()+'        private bool _startingHelpers;')
+s=replace(s,'StartupCompleted = true;', 'StartupCompleted = true; OpenDashboard();')
+s=replace(s,'_remote = Process.Start(', 'requestedGames = _appListSelected.Select(x => x.GetIdAndName()).ToArray(); _remote = Process.Start(')
 write(p,s)
 p="SingleBoostr/SingleBoostr.csproj"
 s=read(p)

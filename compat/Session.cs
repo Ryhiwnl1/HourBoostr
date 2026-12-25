@@ -79,6 +79,7 @@ sealed class SessionWindow : Form
         });
         timer.Tick += (_,_) => {
             try {
+                Text = finished ? "Session ended" : blocked ? "Paused by Steam" : sent ? "Request sent" : signedIn ? "Checking Steam" : "Awaiting sign-in";
                 if (parent.HasExited) { Close(); return; }
                 if (!signedIn && DateTime.UtcNow > deadline) { Finish("Sign-in timed out. Close and retry."); return; }
                 for (int n=0;n<40 && !finished && callbacks.RunCallbacks();n++) {}
@@ -133,7 +134,7 @@ sealed class SessionWindow : Form
     {
         if (finished) return;
         finished = true; timer.Stop(); cancel.Cancel(); ClearCode();
-        code.Controls.Clear(); status.Text = reason;
+        Text = "Session ended"; code.Controls.Clear(); status.Text = reason;
         try { if (sent && !blocked) client.Send(Request([])); user.LogOff(); } catch {}
         try { client.Disconnect(); } catch {}
     }

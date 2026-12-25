@@ -1,7 +1,7 @@
 name: SingleBoostr 4.2.6 Windows
 on:
   push:
-    branches: [singleboostr-4.2.6-compat]
+    branches: [vps-dashboard]
 permissions:
   contents: read
 jobs:
@@ -70,6 +70,8 @@ jobs:
           Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist
           Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
           Copy-Item upstream/LICENSE dist
+          Copy-Item compat/Dashboard.html dist
+          '@echo off', 'start "" "%~dp0SingleBoostr.exe" --dashboard' | Set-Content dist/Start-Dashboard.cmd -Encoding ASCII
           # AutoMapper is used by the abandoned SteamWebAPI2 path only.
           Remove-Item dist/AutoMapper.dll -ErrorAction SilentlyContinue
           if (Test-Path dist/AutoMapper.dll) { throw "Unexpected legacy dependency" }

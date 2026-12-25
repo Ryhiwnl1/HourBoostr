@@ -1,0 +1,88 @@
+        private string dashboardKey;
+        private string[] requestedGames = new string[0];
+        private void OpenDashboard()
+        {
+            if (!Environment.GetCommandLineArgs().Contains("--dashboard")) return;
+            var listener = new System.Net.HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:17846/");
+            try { listener.Start(); }
+            catch (Exception error) { listener.Close(); MessageBox.Show("Dashboard could not start: " + error.Message); return; }
+            dashboardKey = Guid.NewGuid().ToString("N");
+            Disposed += delegate { listener.Close(); };
+            ServeDashboard(listener);
+            var info = new Form { Text = "VPS dashboard | private link", Width = 560, Height = 145 };
+            info.Controls.Add(new TextBox { Dock = DockStyle.Top, ReadOnly = true, Text = "http://127.0.0.1:17846/#" + dashboardKey });
+            info.Controls.Add(new Label { Dock = DockStyle.Top, Height = 44, Text = "Copy this private link to the PC with the SSH tunnel. Keep it secret.\r\nClosing this box leaves the dashboard on until SingleBoostr exits." });
+            info.Show(this);
+        }
+
+        private async void ServeDashboard(System.Net.HttpListener server)
+        {
+            while (server.IsListening)
+            {
+                System.Net.HttpListenerContext context;
+                try { context = await server.GetContextAsync(); }
+                catch { return; }
+                var req = context.Request;
+                var res = context.Response;
+                try
+                {
+                    string path = req.RawUrl;
+                    string body = "";
+                    res.Headers["Cache-Control"] = "no-store";
+                    res.Headers["Content-Security-Policy"] = "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
+                    res.Headers["Referrer-Policy"] = "no-referrer";
+                    res.ContentType = "application/json; charset=utf-8";
+                    if (!System.Net.IPAddress.IsLoopback(req.RemoteEndPoint.Address) || req.Headers["Host"] != "127.0.0.1:17846")
+                        res.StatusCode = 403;
+                    else if (path == "/" && req.HttpMethod == "GET")
+                    {
+                        res.ContentType = "text/html; charset=utf-8";
+                        body = File.ReadAllText(Path.Combine(System.Windows.Forms.Application.StartupPath, "Dashboard.html"));
+                    }
+                    else if (req.HttpMethod != "POST" || req.Headers["X-Dashboard-Key"] != dashboardKey ||
+                        (req.Headers["Origin"] != null && req.Headers["Origin"] != "http://127.0.0.1:17846"))
+                        res.StatusCode = 403;
+                    else if (_appExiting || !StartupCompleted) res.StatusCode = 409;
+                    else body = DashboardAction(path);
+                    var data = System.Text.Encoding.UTF8.GetBytes(body);
+                    res.ContentLength64 = data.Length;
+                    await res.OutputStream.WriteAsync(data, 0, data.Length);
+                }
+                catch { try { res.StatusCode = 500; } catch {} }
+                finally { try { res.Close(); } catch {} }
+            }
+        }
+
+        private string DashboardAction(string path)
+        {
+            bool separate = _remote != null && !_remote.HasExited;
+            bool busy = _startingHelpers || _activeSession != Session.None || separate;
+            if (path == "/start" && !busy && _appListSelected.Count > 0 && _appListSelected.Count <= Const.Steam.MAX_GAMES &&
+                _appListActive.Count == 0 && _loadedAccount != 0 && SteamLibrary.DetectAccount() && SteamLibrary.AccountId == _loadedAccount)
+            {
+                foreach (var game in _appListSelected) _appListActive.Add(game);
+                StartApps(Session.Idle);
+                return "{}";
+            }
+            if (path == "/stop" && !_startingHelpers)
+            {
+                if (separate) _remote.CloseMainWindow();
+                else if (_activeSession == Session.Idle) StopApps();
+                return "{}";
+            }
+            if (path != "/status") throw new InvalidOperationException();
+            string state = _startingHelpers ? "Starting" : _activeSession == Session.Idle ? "Helpers running" : "Ready";
+            if (separate) { _remote.Refresh(); state = _remote.MainWindowTitle; if (string.IsNullOrEmpty(state)) state = "Opening session"; }
+            var live = _appListActive.Where(x => x.Process != null && !x.Process.HasExited).ToList();
+            return Newtonsoft.Json.JsonConvert.SerializeObject(new {
+                state,
+                start = !busy && _loadedAccount != 0 && _appListSelected.Count > 0 && _appListSelected.Count <= Const.Steam.MAX_GAMES,
+                stop = !_startingHelpers && (separate || _activeSession == Session.Idle),
+                selected = _appListSelected.Select(x => x.GetIdAndName()).ToArray(),
+                games = separate ? requestedGames : live.Select(x => x.GetIdAndName()).ToArray(),
+                elapsed = separate ? (DateTime.UtcNow - _remote.StartTime.ToUniversalTime()).TotalSeconds :
+                    live.Count == 0 ? 0 : (DateTime.UtcNow - live.Min(x => x.Process.StartTime.ToUniversalTime())).TotalSeconds,
+                separate
+            });
+        }

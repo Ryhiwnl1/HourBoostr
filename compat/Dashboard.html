@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SingleBoostr • VPS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10161e;color:#edf4ff;font:16px system-ui}main{width:min(94%,740px);margin:7vh auto}header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:700}small,p,footer{color:#aabace;font-size:14px}article{margin:26px 0;padding:26px;border-radius:16px;background:#1a2533;border:1px solid #354455}h1{font-size:25px;margin:5px 0}strong{font:26px monospace;color:#79e6c8}button{background:#79e6c8;color:#10161e;border:0;font:600 15px system-ui;border-radius:8px;padding:12px 18px;cursor:pointer}button+button{background:#ffb9b0;margin-left:8px}button:disabled{opacity:.36;cursor:default}ul{list-style:none;padding:0;margin:10px 0 24px}li{border-bottom:1px solid #354455;padding:12px 0;overflow-wrap:anywhere}#notice{color:#ffd38a}h2{font-size:16px;margin:24px 0 0}footer{line-height:1.6}</style>
+<main><header>SingleBoostr / VPS <small id="link">Connecting…</small></header>
+<article><section><div><small>Session status</small><h1 id="state">Checking VPS…</h1></div><strong id="clock">00:00:00</strong></section>
+<p id="notice" role="status"></p><h2 id="label">Running helpers</h2><ul id="games"></ul>
+<button disabled id="start">Start selected</button><button disabled id="stop">Stop session</button></article>
+<h2>Selected on the VPS</h2><ul id="selected"></ul><footer>Start selected uses the standard helper. For No-install, start and approve the session on the VPS. The timer tracks process uptime. Steam profile status and credited playtime can differ.</footer></main>
+<script>
+const el=id=>document.getElementById(id)
+const key=location.hash.slice(1)
+function list(id,items){el(id).replaceChildren(...(items.length?items:['None']).map(name=>{let li=document.createElement('li');li.textContent=name;return li}))}
+async function api(action){
+ const r=await fetch('/'+action,{method:'POST',headers:{'X-Dashboard-Key':key},signal:AbortSignal.timeout(5000)})
+ if(!r.ok)throw Error(r.status===403?'Copy the current private link from the VPS.':'Check SingleBoostr on the VPS for a prompt or error.')
+ return r.json()
+}
+let timer
+async function refresh(action){
+ clearTimeout(timer)
+ el('start').disabled=el('stop').disabled=true
+ try{
+ if(!/^[a-f0-9]{32}$/.test(key))throw Error('Open the complete private link from the VPS.')
+ if(action)await api(action)
+ const s=await api('status'), t=Math.max(0,Math.floor(s.elapsed))
+ el('clock').textContent=[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(x=>String(x).padStart(2,'0')).join(':')
+ el('link').textContent='Connected · '+new Date().toLocaleTimeString()
+ el('state').textContent=s.state
+ el('notice').textContent=s.separate?'Requested games only. Steam activity is unconfirmed.':''
+ el('label').textContent=s.separate?'Requested games':'Running helpers'
+ list('games',s.games);list('selected',s.selected)
+ el('start').disabled=!s.start;el('stop').disabled=!s.stop
+ }catch(e){el('link').textContent='Disconnected';el('state').textContent='Status unavailable';el('clock').textContent='--:--:--';el('notice').textContent=e.message;list('games',[]);list('selected',[])}
+ timer=setTimeout(()=>refresh(),2500)
+}
+el('start').onclick=()=>refresh('start')
+el('stop').onclick=()=>refresh('stop')
+refresh()
+</script></html>
