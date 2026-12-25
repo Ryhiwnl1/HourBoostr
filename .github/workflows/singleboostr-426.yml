@@ -1,0 +1,58 @@
+name: SingleBoostr 4.2.6 Windows
+on:
+  push:
+    branches: [singleboostr-4.2.6-compat]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Fallox-Developments/HourBoostr
+          ref: 18fdcf4646b364737143a5cc56a6ed513f7d256d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rlabrecque/Steamworks.NET
+          ref: ea51b029a5dbcb47a99d3c1fac930b811672ed32
+          path: sdk
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - name: Patch and compile Windows application
+        run: |
+          python compat/patch.py upstream
+          if ($LASTEXITCODE) { throw "Patch failed" }
+          $root = "upstream/Source - OLD"
+          $home = "$root/SingleBoostr/Ui/AppHome.cs"
+          (Get-Content $home -Raw).Replace("Path.Combine(Application.StartupPath", "Path.Combine(System.Windows.Forms.Application.StartupPath") | Set-Content $home -Encoding utf8BOM
+          foreach ($project in 'SingleBoostr.Core','SingleBoostr') {
+            nuget restore "$root/$project/packages.config" -PackagesDirectory "$root/packages" -NonInteractive
+            if ($LASTEXITCODE) { throw "Restore failed" }
+          }
+          msbuild "$root/SingleBoostr/SingleBoostr.csproj" /p:Configuration=Release /p:Platform=AnyCPU /verbosity:minimal
+          if ($LASTEXITCODE) { throw "Build failed" }
+          New-Item -ItemType Directory -Path dist
+          Copy-Item "$root/build/*.dll","$root/build/SingleBoostr.exe","$root/build/SingleBoostr.exe.config" dist
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist/SingleBoostr.Game.exe compat/GameHelper.cs
+          if ($LASTEXITCODE) { throw "Helper failed" }
+          Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist
+          Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
+          Copy-Item upstream/LICENSE dist
+      - name: Check startup without Steam or API credentials
+        run: |
+          $p = Start-Process "$pwd/dist/SingleBoostr.exe" -ArgumentList '--smoke-test' -PassThru
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw "Startup timed out" }
+          if ($p.ExitCode -ne 0) { throw "Startup failed with code $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SingleBoostr-Windows-x64
+          path: dist/
+          if-no-files-found: error
