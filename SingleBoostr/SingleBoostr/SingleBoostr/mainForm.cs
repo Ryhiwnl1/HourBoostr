@@ -96,42 +96,19 @@ namespace SingleBoostr
 
             Directory.CreateDirectory("Error");
 
-            ServicePointManager.Expect100Continue = true;
-            ServicePointManager.ServerCertificateValidationCallback = delegate { return true; };
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls
-                        | SecurityProtocolType.Tls11
-                        | SecurityProtocolType.Tls12
-                        | SecurityProtocolType.Ssl3;
-
-            if (IsDuplicateAlreadyRunning())
-                ExitApplication();
-
-            /*Overwrites the cursor and renderer for the ContextMenuStrip we use for CardsStarted options panel.*/
-            CardsStartedOptionsMenu.Cursor = Cursors.Hand;
-            CardsStartedOptionsMenu.Renderer = new MyRenderer();
-
-            if (!File.Exists(Const.GAME_EXE))
-            {
-                /*I don't know if it's a good idea to embed the game exe into the main program. That might [trigger] some Anti-Virus software.*/
-                MsgBox.Show($"Missing {Const.GAME_EXE} please redownload program.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                ExitApplication();
-            }
-
-            try
-            {
-                /*We need to register the application under Internet Explorer emulation registry key. Not doing this would cause the Steam Login web browser to render the css all wonky.*/
-                RegistryKey ie_root = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Internet Explorer\Main\FeatureControl\FEATURE_BROWSER_EMULATION");
-                RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Internet Explorer\Main\FeatureControl\FEATURE_BROWSER_EMULATION", true);
-                key.SetValue(AppDomain.CurrentDomain.FriendlyName, 10001, RegistryValueKind.DWord);
-            }
-            catch (Exception ex)
-            {
-                _log.Write(Log.LogLevel.Error, $"Error adding registry key for browser emulation support. {ex.Message}");
-                MsgBox.Show($"Unable to add registry key for browser support. Web pages may appear rather... wonky.\n\n{ex.Message}", "Registry error",
-                    MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-            }
-
-            /*Here we're just setting a placeholder text for the AppSearch textbox in the Idle panel*/
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            if (!Program.Smoke && IsDuplicateAlreadyRunning()) { Close(); return; }
+            PanelStartBtnCards.Enabled = false;
+            ToolTip.SetToolTip(PanelStartBtnCards, "Legacy browser card login is disabled.");
+            PanelIdleTxtSearch.Width = 185;
+            var add = new Button { Text = "Add ID", Left = 201, Top = 116, Width = 60, Height = 28, ForeColor = Color.Black, BackColor = Color.White };
+            var refresh = new Button { Text = "Reload", Left = 262, Top = 116, Width = 62, Height = 28, ForeColor = Color.Black, BackColor = Color.White };
+            add.Click += async (o,e2) => { add.Enabled = false; try { await AddByAppId(); } finally { add.Enabled = true; } };
+            refresh.Click += async (o,e2) => { if (_startingHelpers || _activeSession != Session.None) return;
+                try { await ReloadLibrary(true); MessageBox.Show(SteamLibrary.Status); } catch (Exception ex) { MessageBox.Show(ex.Message); } };
+            PanelIdle.Controls.Add(add); PanelIdle.Controls.Add(refresh); add.BringToFront(); refresh.BringToFront();
+            if (Program.Smoke) _settings.Settings.VACWarningDisplayed = true;
+        /*Here we're just setting a placeholder text for the AppSearch textbox in the Idle panel*/
             if (!PanelIdleTxtSearch.IsDisposed)
                 NativeMethods.SendMessage(PanelIdleTxtSearch.Handle, Const.EM_SETCUEBANNER, IntPtr.Zero, "Search game");
 
@@ -159,24 +136,14 @@ namespace SingleBoostr
             _appExiting = true;
             BgwSteamCallback.CancelAsync();
 
-            if (_settings.Settings.SaveAppIdleHistory)
+            if (_settings != null && _settings.Settings.SaveAppIdleHistory && _loadedAccount != 0)
             {
                 _settings.Settings.GameHistoryIds = _appListSelected.Select(o => o.appid).ToList();
                 _settings.SaveSettings();
             }
 
-            if (_settings.Settings.ClearRecentlyPlayedOnExit)
-            {
-                /*These three games does not show up in the recently played section on your profile,
-                 however they still take a spot. So essentially they do clear the recently played games.*/
-                _appListActive.Clear();
-                _appListActive.Add(new App() { appid = 399220 });
-                _appListActive.Add(new App() { appid = 399080 });
-                _appListActive.Add(new App() { appid = 399480 });
-                StartApps(Session.Idle);
-            }
-
-            AppNotifyIcon.Visible = false;
+            
+        AppNotifyIcon.Visible = false;
             AppNotifyIcon.Dispose();
         }
 
@@ -188,7 +155,6 @@ namespace SingleBoostr
             ActiveControl = PanelUserLblName;
         }
 
-        #region ButtonEvents
 
         private void PanelCardsStartedLblOptions_Click(object sender, EventArgs e)
         {
@@ -469,9 +435,7 @@ namespace SingleBoostr
             Show();
         }
 
-        #endregion ButtonEvents
 
-        #region OtherEvents
 
         private void ToolTip_Draw(object sender, DrawToolTipEventArgs e)
         {
@@ -587,61 +551,117 @@ namespace SingleBoostr
 
         private void TmrCheckProcess_Tick(object sender, EventArgs e)
         {
-            foreach (var app in _appListActive)
-            {
-                if (app.process == null)
-                    continue;
+            if (_activeSession != Session.Idle) return;
+            var stopped = _appListActive.Where(a => a.process == null || a.process.HasExited).ToList();
+            if (stopped.Count == 0) return;
+            var details = stopped.Select(a => a.GetIdAndName() + " — " + HelperExit(a)).ToArray();
+            foreach (var app in stopped) DropHelper(app);
+            if (_appListActive.Count == 0) StopApps();
+            else DisplayConnections();
+            MessageBox.Show(string.Join(Environment.NewLine, details), "Steam connections ended");
+        }
 
-                if (app.process.HasExited && _activeSession != Session.None)
-                {
-                    app.process.Start();
-                    _log.Write(Log.LogLevel.Info, $"{app.name} had exited and has now been restarted.");
-                }
+        private string HelperExit(App app)
+        {
+            if (app.process == null) return "Missing helper process";
+            try
+            {
+                string reason = app.process.StandardOutput.ReadToEnd().Trim();
+                return reason.Length > 0 ? reason : "Helper exited with code " + app.process.ExitCode;
             }
+            catch { return "Unable to read helper exit code"; }
+        }
+
+        private DateTime nextTotals;
+        private bool checking;
+        private Dictionary<uint,int> totals = new Dictionary<uint,int>();
+        private async void UpdateTotals()
+        {
+            if (checking || DateTime.UtcNow < nextTotals || _startingHelpers || _activeSession != Session.Idle) return;
+            int version = runVersion;
+            checking = true;
+            nextTotals = DateTime.UtcNow.AddMinutes(1);
+            try {
+                var fresh = await SteamLibrary.Minutes(_loadedAccount);
+                if (version == runVersion) totals = fresh;
+            } catch { if (version == runVersion) totals.Clear(); }
+            finally { checking = false; }
+        }
+        internal static string TimerRow(string title, int seconds, int? minutes)
+        {
+            return TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(@"d\.hh\:mm\:ss") + " | " + title + " | Steam: " +
+                (minutes.HasValue ? minutes.Value + " min" : "unavailable");
+        }
+        private void DisplayConnections()
+        {
+            PanelIdleStartedListGames.Items.Clear();
+            PanelIdleStartedListGames.HorizontalScrollbar = true;
+            foreach (var a in _appListActive) {
+                int m;
+                try {
+                    var age = (int)(DateTime.UtcNow - a.process.StartTime.ToUniversalTime()).TotalSeconds;
+                    PanelIdleStartedListGames.Items.Add(TimerRow(a.name,age,totals.TryGetValue(a.appid,out m) ? (int?)m : null));
+                } catch { PanelIdleStartedListGames.Items.Add("Checking " + a.name); }
+            }
+        }
+
+        private void DropHelper(App app)
+        {
+            _appListActive.Remove(app);
+            if (app.process != null)
+            {
+                try { if (!app.process.HasExited) { app.process.Kill(); app.process.WaitForExit(2000); } } catch { }
+                app.process.Dispose();
+                app.process = null;
+            }
+            string dir;
+            if (_helperDirectories.TryGetValue(app.appid, out dir))
+            {
+                try { Directory.Delete(dir, true); } catch { }
+                _helperDirectories.Remove(app.appid);
+            }
+        }
+
+        private int runVersion;
+
+        private void ScheduleRestart()
+        {
+            TmrRestartApp.Stop();
+            if (_appExiting || _activeSession != Session.Idle || !_settings.Settings.RestartGames) return;
+            TmrRestartApp.Interval = checked(60000 * _settings.Settings.RestartGamesTime);
+            TmrRestartApp.Start();
+        }
+
+        internal bool TestRestartTimer()
+        {
+            if (_activeSession != Session.None || _appListActive.Count != 0 || !StartupCompleted) return false;
+            ShowWindow(WindowPanel.Idle);
+            if (!TimerRow("Game",61,50).Contains("00:01:01 | Game | Steam: 50 min")) return false;
+            _activeSession = Session.Idle;
+            ScheduleRestart();
+            bool ok = TmrRestartApp.Enabled && TmrRestartApp.Interval == 300000 &&
+                !_settings.Settings.RestartGamesAtRandom;
+            StopApps();
+            return ok && !TmrRestartApp.Enabled && _activeSession == Session.None;
         }
 
         private void TmrRestartApp_Tick(object sender, EventArgs e)
         {
-            if (_settings.Settings.RestartGamesAtRandom)
-            {
-                var app = _appListActive[Utils.GetRandom().Next(_appListActive.Count)];
-                if (!app.process.HasExited)
-                {
-                    try
-                    {
-                        app.process.Kill();
-                        _log.Write(Log.LogLevel.Info, $"Randomly restarted {app.name}");
-                    }
-                    catch (Exception ex)
-                    {
-                        _log.Write(Log.LogLevel.Error, $"Unable to restart {app.name}. Error: {ex.Message}");
-                    }
-                }
-            }
-            else
-            {
-                foreach (var app in _appListActive)
-                {
-                    if (!app.process.HasExited)
-                    {
-                        try
-                        {
-                            app.process.Kill();
-                            _log.Write(Log.LogLevel.Info, $"Restarted {app.name}");
-                        }
-                        catch (Exception ex)
-                        {
-                            _log.Write(Log.LogLevel.Error, $"Unable to restart {app.name}. Error: {ex.Message}");
-                        }
-                    }
-                }
-            }
-
-            SetRandomTmrRestartAppInterval();
+            TmrRestartApp.Stop();
+            if (_appExiting || _activeSession != Session.Idle || !_settings.Settings.RestartGames) return;
+            if (_startingHelpers) { ScheduleRestart(); return; }
+            if (_appListActive.Count == 0) { StopApps(); return; }
+            StartApps(Session.Idle, true);
         }
-
         private void TmrIdleTime_Tick(object sender, EventArgs e)
         {
+            if (_activeSession == Session.Idle && !_startingHelpers) {
+                UpdateTotals();
+                int top = PanelIdleStartedListGames.TopIndex;
+                PanelIdleStartedListGames.BeginUpdate();
+                try { DisplayConnections(); if (top >= 0 && top < PanelIdleStartedListGames.Items.Count) PanelIdleStartedListGames.TopIndex = top; }
+                finally { PanelIdleStartedListGames.EndUpdate(); }
+            }
             var elapsedDate = DateTime.Now.Subtract(_idleTimeStarted);
             PanelIdleStartedLblIdleTime.Text = $"You've been idling for {string.Format("{0:D2}:{1:D2}:{2:D2}:{3:D2}", elapsedDate.Days, elapsedDate.Hours, elapsedDate.Minutes, elapsedDate.Seconds)}";
         }
@@ -698,9 +718,7 @@ namespace SingleBoostr
             RefreshGameList();
         }
 
-        #endregion OtherEvents
 
-        #region MoveForm
 
         private void PanelTosLblText_MouseDown(object sender, MouseEventArgs e)
         {
@@ -783,9 +801,7 @@ namespace SingleBoostr
             }
         }
 
-        #endregion MoveForm
 
-        #region UIStyle
 
         private void MessageText_MouseLeave(object sender, EventArgs e)
         {
@@ -993,9 +1009,7 @@ namespace SingleBoostr
             PanelIdleStartedBtnStop.BackgroundImage = Properties.Resources.Button;
         }
 
-        #endregion UIStyle
 
-        #region Functions
 
         private void ShowChatBubble(string title, string text, string url = "")
         {
@@ -1064,102 +1078,120 @@ namespace SingleBoostr
             }));
         }
 
-        private void StartApps(Session session)
+        private async void StartApps(Session session, bool restarting = false)
         {
-            _idleTimeStarted = DateTime.Now;
-            foreach (var app in _appListActive)
+            if (_startingHelpers || _appListActive.Count == 0) return;
+            if (session != Session.Idle) return;
+            if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
             {
-                var pinfo = new ProcessStartInfo()
+                if (restarting) StopApps();
+                MessageBox.Show("The active Steam account changed. Refresh the library first.", "SingleBoostr");
+                return;
+            }
+            if (_appListActive.Count > 32)
+            {
+                MessageBox.Show("Select no more than " + 32 + " games.", "SingleBoostr");
+                return;
+            }
+            _startingHelpers = true;
+            int version = ++runVersion;
+            try
+            {
+                var batch = _appListActive.ToList();
+                if (restarting)
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    FileName = Path.Combine(Application.StartupPath, Const.GAME_EXE),
-                    Arguments = $"{app.appid} {Process.GetCurrentProcess().Id}"
-                };
-
-                app.process = new Process() { StartInfo = pinfo };
-                app.process.Start();
+                    TmrCheckProcess.Stop();
+                    if (_settings.Settings.RestartGamesAtRandom)
+                        batch = new List<App> { batch[Utils.GetRandom().Next(batch.Count)] };
+                    foreach (var previous in batch) DropHelper(previous);
+                    DisplayConnections();
+                    PanelIdleStartedListGames.Items.Add("Restarting " + batch.Count + " games...");
+                    await Task.Delay(2000);
+                    if (_appExiting || version != runVersion) return;
+                    if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
+                        throw new InvalidOperationException("Steam account changed during restart.");
+                    _appListActive.AddRange(batch);
+                }
+                else ShowWindow(WindowPanel.Loading);
+                var failures = new List<string>();
+                foreach (var app in batch)
+                {
+                    try
+                    {
+                        if (!restarting) ShowLoadingText("Connecting " + app.name);
+                        string folder = Path.Combine(Path.GetTempPath(), "SingleBoostr-" + Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(folder);
+                        _helperDirectories[app.appid] = folder;
+                        string name = Const.GAME_EXE;
+                        string executable = Path.Combine(folder, name);
+                        File.Copy(Path.Combine(Application.StartupPath, name), executable);
+                        File.Copy(Path.Combine(Application.StartupPath, "steam_api64.dll"), Path.Combine(folder, "steam_api64.dll"));
+                        app.process = new Process { StartInfo = new ProcessStartInfo
+                        {
+                            FileName = executable, WorkingDirectory = folder,
+                            Arguments = app.appid + " " + Process.GetCurrentProcess().Id + " " + _loadedAccount,
+                            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+                        } };
+                        if (!app.process.Start()) throw new InvalidOperationException("Unable to launch game helper.");
+                        var line = app.process.StandardOutput.ReadLineAsync();
+                        if (await Task.WhenAny(line, Task.Delay(15000)) != line)
+                            throw new InvalidOperationException("Steam connection timed out for " + app.name);
+                        if (_appExiting || version != runVersion) return;
+                        string reply = await line;
+                        if (app.process.HasExited && (reply == "READY" || reply == null)) reply = HelperExit(app);
+                        if (reply != "READY")
+                            throw new InvalidOperationException(app.name + ": " + (reply ?? "Steam helper exited without confirming a connection."));
+                        if (_appExiting) return;
+                    }
+                    catch (Exception problem)
+                    {
+                        if (_appExiting || version != runVersion) return;
+                        failures.Add(app.GetIdAndName() + " — " + problem.Message);
+                        DropHelper(app);
+                    }
+                }
+                if (_appListActive.Count == 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+                if (!restarting) _idleTimeStarted = DateTime.Now;
+                _activeSession = session;
+                DisplayConnections();
+                ShowWindow(WindowPanel.IdleStarted);
+                TmrIdleTime.Interval = 1000;
+                TmrIdleTime.Start();
+                TmrCheckProcess.Start();
+                ScheduleRestart();
+                if (failures.Count > 0) MessageBox.Show(string.Join(Environment.NewLine, failures), "Skipped games — other connections remain open");
             }
-
-            switch (session)
+            catch (Exception ex)
             {
-                case Session.Idle:
-                    TmrIdleTime.Start();
-                    PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(o => o.GetIdAndName()).Cast<string>().ToArray());
-                    ShowWindow(WindowPanel.IdleStarted);
-                    break;
-
-                case Session.Cards:
-                    ShowWindow(WindowPanel.CardsStarted);
-                    TmrCheckCardProgress.Start();
-                    break;
-
-                case Session.CardsBatch:
-                    TmrCardBatchCheck.Start();
-                    TmrIdleTime.Start();
-                    PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(o => o.GetIdAndName()).Cast<string>().ToArray());
-                    ShowWindow(WindowPanel.IdleStarted);
-                    break;
+                StopApps();
+                if (!_appExiting)
+                {
+                    ShowWindow(WindowPanel.Idle);
+                    MessageBox.Show(ex.Message, "Steam connection not confirmed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             }
-
-            if (_settings.Settings.RestartGames || session != Session.CardsBatch)
-            {
-                _log.Write(Log.LogLevel.Info, $"Restart games is enabled every {_settings.Settings.RestartGamesTime} minute.");
-                SetRandomTmrRestartAppInterval();
-                TmrRestartApp.Start();
-            }
-
-            _log.Write(Log.LogLevel.Info, $"Started {_appListActive.Count} games with session {session}");
-            _activeSession = session;
-            TmrCheckProcess.Start();
+            finally { _startingHelpers = false; }
         }
 
         private void StopApps(bool killSession = true)
         {
-            if (_activeSession == Session.None)
-                return;
-
+            ++runVersion;
+            totals.Clear(); nextTotals = DateTime.MinValue;
             TmrCheckCardProgress.Stop();
             TmrCardBatchCheck.Stop();
             TmrCheckProcess.Stop();
             TmrRestartApp.Stop();
             TmrIdleTime.Stop();
-
-            int appErrors = 0;
-            foreach (var app in _appListActive)
-            {
-                if (app.process.HasExited)
-                {
-                    _log.Write(Log.LogLevel.Warn, $"{app.name} process already exited... hmm...");
-                    continue;
-                }
-
-                try
-                {
-                    app.process.Kill();
-                    app.process.WaitForExit();
-                    _log.Write(Log.LogLevel.Info, $"Killed app {app.name}");
-                }
-                catch (Exception ex)
-                {
-                    appErrors++;
-                    _log.Write(Log.LogLevel.Error, $"Error when attempting to stop app '{app.name}' - {ex.Message}");
-                }
-            }
-            
+            foreach (var app in _appListActive.ToList()) DropHelper(app);
             PanelIdleStartedLblIdleTime.Text = "You've been idling for 00:00:00:00";
             PanelIdleStartedListGames.Items.Clear();
-
+            _appListActive.Clear();
             if (killSession)
             {
                 _activeSession = Session.None;
-                ShowWindow(WindowPanel.Start);
+                if (!_appExiting) ShowWindow(WindowPanel.Start);
             }
-
-            _log.Write(Log.LogLevel.Info, $"Stopped {_activeSession} with {appErrors} app errors.");
-            _appListActive.Clear();
         }
-
         private async void StartCardsFarming()
         {
             _appListBadges = await LoadBadges();
@@ -1515,68 +1547,18 @@ namespace SingleBoostr
             }
         }
 
+        internal bool StartupCompleted;
+        private bool _startingHelpers;
+        private ulong _loadedAccount;
+        private readonly Dictionary<uint,string> _helperDirectories = new Dictionary<uint,string>();
         private async void InitializeApp()
         {
-            if (ConnectToSteam())
-            {
-                int appCount = await Task.Run(() => GetAppList());
-                if (appCount > 0)
-                {
-                    ShowLoadingText("Setting user information");
-                    foreach (uint appid in _settings.Settings.GameHistoryIds)
-                    {
-                        var app = _appList.FirstOrDefault(o => o.appid == appid);
-                        if (app != null)
-                        {
-                            _appListSelected.Add(app);
-                            _appList.Remove(app);
-                        }
-                    }
-
-                    SetUserInfo();
-                    RefreshGameList();
-                    ShowWindow(WindowPanel.Start);
-                    BgwSteamCallback.RunWorkerAsync();
-                    
-                    string bubbleJson = await DownloadString(Const.CHAT_BUBBLE_URL);
-                    if (!string.IsNullOrWhiteSpace(bubbleJson))
-                    {
-                        try
-                        {
-                            var entries = JsonConvert.DeserializeObject<ChatBubbles>(bubbleJson);
-                            foreach (var bubble in entries.bubbles.Take(4))
-                                ShowChatBubble(bubble.title, bubble.text, bubble.url);
-                        }
-                        catch (Exception ex)
-                        {
-                            _log.Write(Log.LogLevel.Error, $"Error loading bubbles. {ex.Message}");
-                        }
-                    }
-
-                    string updateInfo = await UpdateCheck.IsUpdateAvailable();
-                    if (updateInfo.Length > 0)
-                    {
-                        ShowChatBubble("Update available", $"Click here to download new update. ({updateInfo})", Const.REPO_RELEASE_URL);
-                        PanelStartLblVersion.Text = "Update available";
-                    }
-
-                    if (Utils.IsApplicationInstalled("Discord") && !_settings.Settings.ShowedDiscordInfo)
-                    {
-                        ShowChatBubble("Discord Server", "I noticed you have Discord installed. Click here to join our support server!", "https://discord.gg/g4M9fTs");
-                        _settings.Settings.ShowedDiscordInfo = true;
-                    }
-
-                    PanelStartChatPanel.Visible = true;
-                }
-            }
-            else
-            {
-                MsgBox.Show("Unable to connect to Steam. Make sure Steam is running.", "Error", 
-                    MsgBox.Buttons.Gotit, MsgBox.MsgIcon.Exclamation);
-                ExitApplication();
-            }
+            try {
+                ShowWindow(WindowPanel.Start);
+                await ReloadLibrary(!Program.Smoke);
+                if (!_appExiting) StartupCompleted = true;
+            } catch (Exception ex) { if (!_appExiting) { ShowWindow(WindowPanel.Start); Program.Fail(ex); } }
         }
-
         private bool IsDuplicateAlreadyRunning()
         {
             var duplicates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Assembly.GetEntryAssembly().Location))
@@ -1599,40 +1581,50 @@ namespace SingleBoostr
             });
         }
 
-        private async Task<int> GetAppList()
+        private async Task ReloadLibrary(bool refresh)
         {
-            if (!File.Exists(Const.APP_LIST))
-            {
-                ShowLoadingText("Downloading Steam app list");
-                if (!await _settings.DownloadAppList())
-                    return 0;
-            }
-
-            var lastChanged = File.GetLastWriteTime(Const.APP_LIST);
-            int daysSinceChanged = (int)(DateTime.Now - lastChanged).TotalDays;
-            if (daysSinceChanged > 10)
-            {
-                ShowLoadingText("Updating Steam app list");
-                _log.Write(Log.LogLevel.Info, "More than 10 days since last app list updated. Downloading new list.");
-                if (!await _settings.DownloadAppList())
-                    return 0;
-            }
-
-            string json = File.ReadAllText(Const.APP_LIST);
-            var apps = JsonConvert.DeserializeObject<SteamApps>(json);
-            ShowLoadingText("Setting up subscribed apps");
-            foreach (var app in apps.applist.apps)
-            {
-                if (_steamApps003.BIsSubscribedApp(app.appid))
-                {
-                    app.name = app.name;
-                    _appList.Add(app);
-                }
-            }
-
-            return _appList.Count;
+            var games = await SteamLibrary.Load(refresh);
+            if (_appExiting) return;
+            var selected = _loadedAccount == SteamLibrary.AccountId
+                ? new HashSet<uint>(_appListSelected.Select(a => a.appid))
+                : new HashSet<uint>();
+            _loadedAccount = SteamLibrary.AccountId;
+            _appListSelected = games.Where(a => selected.Contains(a.appid)).ToList();
+            _appList = games.Where(a => !selected.Contains(a.appid)).ToList();
+            SetUserInfo();
+            RefreshGameList();
         }
 
+        private async Task AddByAppId()
+        {
+            uint id;
+            if (!uint.TryParse(PanelIdleTxtSearch.Text.Trim(), out id) || id == 0)
+            {
+                MessageBox.Show("Type the numeric AppID in the search box, then click Add AppID.", "SingleBoostr");
+                return;
+            }
+            var existing = _appListSelected.Concat(_appList).FirstOrDefault(a => a.appid == id);
+            if (existing != null)
+            {
+                _appList.Remove(existing);
+                if (!_appListSelected.Contains(existing)) _appListSelected.Add(existing);
+                PanelIdleTxtSearch.Clear();
+                RefreshGameList();
+                PanelIdleListGamesSelected.TopIndex = _appListSelected.IndexOf(existing);
+                return;
+            }
+            try
+            {
+                var app = await SteamLibrary.Add(id);
+                if (app == null) { MessageBox.Show("Sign into Steam and refresh first.", "SingleBoostr"); return; }
+                _appListSelected.Add(app);
+                PanelIdleTxtSearch.Clear();
+                RefreshGameList();
+                PanelIdleListGamesSelected.TopIndex = _appListSelected.Count - 1;
+                SetUserInfo();
+            }
+            catch (Exception ex) { MessageBox.Show("Unable to save app: " + ex.Message, "SingleBoostr"); }
+        }
         private void RefreshGameList()
         {
             _appList.Sort((app1, app2) => app1.CompareTo(app2));
@@ -1660,100 +1652,19 @@ namespace SingleBoostr
             PanelIdleLblMatchingSearch.Visible = !string.IsNullOrWhiteSpace(searchQuery);
             PanelIdleLblMatchingSearch.Text = $"Apps matching search: {appList.Count}";
 
-            if (_appListSelected.Count >= Const.MAX_GAMES && !_appCountWarningDisplayed)
+            if (_appListSelected.Count >= 32 && !_appCountWarningDisplayed)
             {
                 _appCountWarningDisplayed = true;
-                MsgBox.Show($"Steam only allows {Const.MAX_GAMES} games to be played at once. You can continue adding more games, "
+                MsgBox.Show($"Steam only allows {32} games to be played at once. You can continue adding more games, "
                     + "but they won't track any hours.", "Max limit", MsgBox.Buttons.OK, MsgBox.MsgIcon.Info);
             }
         }
 
-        private bool ConnectToSteam()
-        {
-            TSteamError steamError = new TSteamError();
-            if (!Steamworks.Load(true))
-            {
-                MsgBox.Show("Steamworks failed to load.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"Steamworks failed to load.");
-                return false;
-            }
-
-            if (Application.StartupPath == Steamworks.GetInstallPath())
-            {
-                MsgBox.Show("You are not allowed to run this application from the Steam directory folder.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"You are not allowed to run this application from the Steam directory folder.");
-                return false;
-            }
-
-            _steam006 = Steamworks.CreateSteamInterface<ISteam006>();
-            if (_steam006.Startup(0, ref steamError) == 0)
-            {
-                MsgBox.Show("ISteam006 failed to start. it returned 0.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"ISteam006 failed to start. it returned 0.");
-                return false;
-            }
-
-            _steamClient012 = Steamworks.CreateInterface<ISteamClient012>();
-            _clientEngine = Steamworks.CreateInterface<IClientEngine>();
-
-            if (_steamClient012 == null)
-            {
-                MsgBox.Show("ISteamClient012 is null. Unable to create interface.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"ISteamClient012 is null. Unable to create interface.");
-                return false;
-            }
-
-            if (_clientEngine == null)
-            {
-                MsgBox.Show("IClientEngine is null. Unable to create interface.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"IClientEngine is null. Unable to create interface.");
-                return false;
-            }
-
-            _pipe = _steamClient012.CreateSteamPipe();
-            if (_pipe == 0)
-            {
-                MsgBox.Show("ISteamClient012 failed to create pipe connection to Steam.", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"ISteamClient012 failed to create pipe connection to Steam.");
-                return false;
-            }
-
-            _user = _steamClient012.ConnectToGlobalUser(_pipe);
-            if (_user == 0 || _user == -1)
-            {
-                MsgBox.Show($"ISteamClient012 failed to connect to global user. Value: {_user}", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-                _log.Write(Log.LogLevel.Error, $"ISteamClient012 failed to connect to global user. Value: {_user}");
-                return false;
-            }
-
-            _steamUser016 = _steamClient012.GetISteamUser<ISteamUser016>(_user, _pipe);
-            _clientUser = _clientEngine.GetIClientUser<IClientUser>(_user, _pipe);
-            _clientFriends = _clientEngine.GetIClientFriends<IClientFriends>(_user, _pipe);
-            _steamApps001 = _steamClient012.GetISteamApps<ISteamApps001>(_user, _pipe);
-            _steamApps003 = _steamClient012.GetISteamApps<ISteamApps003>(_user, _pipe);
-            _steamFriends002 = _steamClient012.GetISteamFriends<ISteamFriends002>(_user, _pipe);
-            
-            return _steamUser016 != null 
-                && _clientUser != null
-                && _clientFriends != null
-                && _steamApps001 != null
-                && _steamApps003 != null
-                && _steamFriends002 != null;
-        }
-
         private void SetUserInfo()
         {
-            string games = $"{_appList.Count} Games";
-            string displayName = _clientFriends.GetPersonaName();
-            displayName = string.IsNullOrWhiteSpace(displayName) ? "Unknown" : Utils.GetUnicodeString(displayName);
-            
-            Invoke(new Action(() =>
-            {
-                PanelUserLblName.Text = displayName;
-                PanelUserLblGames.Text = games;
-            }));
+            PanelUserLblName.Text = _loadedAccount == 0 ? "Open Steam and reload" : "Steam connected";
+            PanelUserLblGames.Text = (_appList.Count + _appListSelected.Count) + " games";
         }
-
         private void ExitApplication()
         {
             if (_activeSession != Session.None)
@@ -1953,7 +1864,6 @@ namespace SingleBoostr
             return _steamFriends002.SendMsgToFriend(receiver, EChatEntryType.k_EChatEntryTypeChatMsg, Encoding.UTF8.GetBytes(message));
         }
 
-        #endregion Functions
     }
 
     class MyRenderer : ToolStripProfessionalRenderer

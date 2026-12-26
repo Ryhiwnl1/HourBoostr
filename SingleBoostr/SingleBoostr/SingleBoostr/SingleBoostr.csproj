@@ -8,7 +8,8 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>SingleBoostr</RootNamespace>
     <AssemblyName>SingleBoostr</AssemblyName>
-    <TargetFrameworkVersion>v4.5.2</TargetFrameworkVersion>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
   </PropertyGroup>
@@ -88,6 +89,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AppInfo.cs" />
+    <Compile Include="SteamLibrary.cs" />
     <Compile Include="BrowserForm.cs">
       <SubType>Form</SubType>
     </Compile>

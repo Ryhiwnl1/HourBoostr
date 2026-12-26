@@ -68,6 +68,7 @@ namespace SingleBoostr
                     try
                     {
                         Settings = JsonConvert.DeserializeObject<Settings>(jsonStr);
+                        if (Settings == null) throw new InvalidDataException();
                         Settings.Verify();
                         return Settings != null;
                     }
@@ -92,31 +93,10 @@ namespace SingleBoostr
 
         public async Task<bool> DownloadAppList()
         {
-            try
-            {
-                using (var client = new WebClient())
-                {
-                    client.Headers[HttpRequestHeader.ContentType] = "application/x-www-form-urlencoded";
-                    client.Headers.Add("user-agent", "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.2; .NET CLR 1.0.3705;)");
-                    client.Encoding = Encoding.UTF8;
-
-                    string str = await client.DownloadStringTaskAsync(new Uri(Const.APP_LIST_URL));
-
-                    if (!string.IsNullOrWhiteSpace(str))
-                    {
-                        File.WriteAllText(Const.APP_LIST, str);
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                MsgBox.Show($"Error downloading app list. Steam might be down.\n{ex.Message}", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-            }
-
+            try { await SteamLibrary.Load(true); MessageBox.Show(SteamLibrary.Status); }
+            catch (Exception ex) { MessageBox.Show(ex.Message); }
             return false;
         }
-
         private void SettingsForm_Load(object sender, EventArgs e)
         {
             CbEnableChatResponse.Checked = Settings.EnableChatResponse;
@@ -247,7 +227,7 @@ namespace SingleBoostr
 
         public bool RestartGames { get; set; } = true;
 
-        public bool RestartGamesAtRandom { get; set; } = true;
+        public bool RestartGamesAtRandom { get; set; } = false;
 
         public bool ForceOnlineStatus { get; set; } = true;
 
@@ -269,7 +249,7 @@ namespace SingleBoostr
 
         public int NumGamesIdleWhenNoCards { get; set; } = 25;
 
-        public int RestartGamesTime { get; set; } = 60;
+        public int RestartGamesTime { get; set; } = 5;
 
         public int WaitBetweenRepliesTime { get; set; } = 10;
 

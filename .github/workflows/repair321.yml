@@ -1,0 +1,48 @@
+name: SingleBoostr 3.2.1 compatibility
+on:
+  push:
+    branches: [singleboostr-321-repair]
+permissions:
+  contents: read
+jobs:
+  repair:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rlabrecque/Steamworks.NET
+          ref: ea51b029a5dbcb47a99d3c1fac930b811672ed32
+          path: sdk
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - name: Build original 3.2.1 interface and current helper
+        run: |
+          $root = "SingleBoostr/SingleBoostr/SingleBoostr"
+          nuget restore "$root/packages.config" -PackagesDirectory "SingleBoostr/SingleBoostr/packages" -NonInteractive
+          if ($LASTEXITCODE) { throw "nuget" }
+          msbuild "$root/SingleBoostr.csproj" /p:Configuration=Release /p:Platform=x86 /verbosity:minimal
+          if ($LASTEXITCODE) { throw "compile" }
+          New-Item -ItemType Directory dist
+          Copy-Item "$root/bin/x86/Release/SingleBoostr.exe","$root/bin/x86/Release/*.dll" dist/
+          Copy-Item "$root/bin/x86/Release/*.exe.config" dist/
+          Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist/
+          Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
+          Copy-Item LICENSE* dist/
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist/SingleBoostr.Game.exe compat/GameHelper.cs
+          if ($LASTEXITCODE) { throw "helper" }
+          Copy-Item compat/README321.txt dist/
+      - name: Open the packaged UI without Steam, check live timer, close
+        run: |
+          $p = Start-Process "$pwd/dist/SingleBoostr.exe" -ArgumentList '--smoke-test' -PassThru
+          if (!$p.WaitForExit(20000)) { $p.Kill(); throw "Timeout" }
+          if ($p.ExitCode -ne 0) { throw "Startup failed $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SingleBoostr-321-Repair
+          path: dist/
+          if-no-files-found: error
