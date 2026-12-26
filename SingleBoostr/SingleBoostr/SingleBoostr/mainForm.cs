@@ -107,7 +107,7 @@ namespace SingleBoostr
             refresh.Click += async (o,e2) => { if (_startingHelpers || _activeSession != Session.None) return;
                 try { await ReloadLibrary(true); MessageBox.Show(SteamLibrary.Status); } catch (Exception ex) { MessageBox.Show(ex.Message); } };
             PanelIdle.Controls.Add(add); PanelIdle.Controls.Add(refresh); add.BringToFront(); refresh.BringToFront();
-            if (Program.Smoke) _settings.Settings.VACWarningDisplayed = true;
+            if (Program.Smoke) _settings.Settings.VACWarningDisplayed = false;
         /*Here we're just setting a placeholder text for the AppSearch textbox in the Idle panel*/
             if (!PanelIdleTxtSearch.IsDisposed)
                 NativeMethods.SendMessage(PanelIdleTxtSearch.Handle, Const.EM_SETCUEBANNER, IntPtr.Zero, "Search game");
@@ -124,6 +124,7 @@ namespace SingleBoostr
                 string language = CultureInfo.InstalledUICulture.TwoLetterISOLanguageName;
                 PanelTosLblText.Text = localization.TermsOfService.GetTermsOfService(language);
                 ShowWindow(WindowPanel.Tos);
+                if (Program.Smoke) PanelTosBtnAccept_Click(this, EventArgs.Empty);
             }
 
             PanelStartLblVersion.Text = $"v{Application.ProductVersion}";

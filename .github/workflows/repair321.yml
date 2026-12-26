@@ -33,9 +33,14 @@ jobs:
           Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist/
           Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
           Copy-Item LICENSE* dist/
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist/SingleBoostr.Game.exe compat/GameHelper.cs
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist\SingleBoostr.Game.exe compat\GameHelper.cs
           if ($LASTEXITCODE) { throw "helper" }
           Copy-Item compat/README321.txt dist/
+          if (!(Test-Path dist/SingleBoostr.Game.exe)) { throw "Missing game helper" }
+          $answer = & ./dist/SingleBoostr.Game.exe 240 $PID 76561197960265770
+          if ($LASTEXITCODE -ne 3 -or $answer -notlike "ERROR Open Steam*") { throw "Expected Steam-not-running error" }
+          Remove-Item dist/steam_appid.txt -ErrorAction SilentlyContinue
+          $global:LASTEXITCODE=0
       - name: Open the packaged UI without Steam, check live timer, close
         run: |
           $p = Start-Process "$pwd/dist/SingleBoostr.exe" -ArgumentList '--smoke-test' -PassThru
