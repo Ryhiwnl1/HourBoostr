@@ -68,6 +68,7 @@ namespace SingleBoostr
                     try
                     {
                         Settings = JsonConvert.DeserializeObject<Settings>(jsonStr);
+                        if (Settings == null) throw new InvalidDataException();
                         Settings.Verify();
                         return Settings != null;
                     }
@@ -92,34 +93,16 @@ namespace SingleBoostr
 
         public async Task<bool> DownloadAppList()
         {
-            try
-            {
-                using (var client = new WebClient())
-                {
-                    client.Headers[HttpRequestHeader.ContentType] = "application/x-www-form-urlencoded";
-                    client.Headers.Add("user-agent", "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.2; .NET CLR 1.0.3705;)");
-                    client.Encoding = Encoding.UTF8;
-
-                    string str = await client.DownloadStringTaskAsync(new Uri(Const.APP_LIST_URL));
-
-                    if (!string.IsNullOrWhiteSpace(str))
-                    {
-                        File.WriteAllText(Const.APP_LIST, str);
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                MsgBox.Show($"Error downloading app list. Steam might be down.\n{ex.Message}", "Error", MsgBox.Buttons.OK, MsgBox.MsgIcon.Error);
-            }
-
-            return false;
+            try { await SteamLibrary.Load(true); MessageBox.Show(SteamLibrary.Status, "Steam library"); return true; }
+            catch (Exception ex) { MessageBox.Show(ex.Message); return false; }
         }
 
         private void SettingsForm_Load(object sender, EventArgs e)
         {
-            CbEnableChatResponse.Checked = Settings.EnableChatResponse;
+            CbCheckForUpdates.Enabled = CbClearRecentlyPlayed.Enabled = CbForceOnlineStatus.Enabled = false;
+            CbJoinSteamGroup.Enabled = CbSaveLoginCookies.Enabled = CbEnableChatResponse.Enabled = false;
+            CbOnlyIdleGamesWithCertainMinutes.Enabled = CbIdleCardsWithMostValue.Enabled = false;
+            CbEnableChatResponse.Checked = false;
             TxtChatResponses.Lines = Settings.ChatResponses.ToArray();
             CbOnlyReplyIfIdling.Checked = Settings.OnlyReplyIfIdling;
             CbWaitBetweenReplies.Checked = Settings.WaitBetweenReplies;
@@ -201,11 +184,7 @@ namespace SingleBoostr
         private async void LblDownloadNewAppList_Click(object sender, EventArgs e)
         {
             LblDownloadNewAppList.Enabled = false;
-            if (await DownloadAppList())
-            {
-                MsgBox.Show("Downloaded new app list! Restart application in order for new games to be loaded.", "Success", MsgBox.Buttons.OK, MsgBox.MsgIcon.Info);
-                LblDownloadNewAppList.Enabled = true;
-            }
+            try { await DownloadAppList(); } finally { LblDownloadNewAppList.Enabled = true; }
         }
 
         private void LblClearBlackList_Click(object sender, EventArgs e)
@@ -291,6 +270,8 @@ namespace SingleBoostr
 
         public void Verify()
         {
+            if (ChatResponses == null) ChatResponses = new List<string>();
+            if (BlacklistedCardGames == null) BlacklistedCardGames = new List<uint>();
             if (WaitBetweenRepliesTime > 1000 || WaitBetweenRepliesTime < 1)
                 WaitBetweenRepliesTime = 10;
 
