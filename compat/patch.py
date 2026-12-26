@@ -256,10 +256,22 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
             if (_activeSession != Session.Idle) return;
             var stopped = _appListActive.Where(a => a.Process == null || a.Process.HasExited).ToList();
             if (stopped.Count == 0) return;
+            var details = stopped.Select(a => a.GetIdAndName() + " — " + HelperExit(a)).ToArray();
             foreach (var app in stopped) DropHelper(app);
             if (_appListActive.Count == 0) StopApps();
             else DisplayConnections();
-            MessageBox.Show(string.Join(Environment.NewLine, stopped.Select(a => a.GetIdAndName())), "Steam connections ended");
+            MessageBox.Show(string.Join(Environment.NewLine, details), "Steam connections ended");
+        }
+
+        private string HelperExit(App app)
+        {
+            if (app.Process == null) return "Missing helper process";
+            try
+            {
+                string reason = app.Process.StandardOutput.ReadToEnd().Trim();
+                return reason.Length > 0 ? reason : "Helper exited with code " + app.Process.ExitCode;
+            }
+            catch { return "Unable to read helper exit code"; }
         }
 
         private void DisplayConnections()
@@ -329,7 +341,8 @@ s=region(s,"        private void StartApps(Session session)","        private as
                         if (await Task.WhenAny(line, Task.Delay(15000)) != line)
                             throw new InvalidOperationException("Steam connection timed out for " + app.Name);
                         string reply = await line;
-                        if (reply != "READY" || app.Process.HasExited)
+                        if (app.Process.HasExited && (reply == "READY" || reply == null)) reply = HelperExit(app);
+                        if (reply != "READY")
                             throw new InvalidOperationException(app.Name + ": " + (reply ?? "Steam helper exited without confirming a connection."));
                         if (_appExiting) return;
                     }

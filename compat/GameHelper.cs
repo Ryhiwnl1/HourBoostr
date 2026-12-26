@@ -20,7 +20,7 @@ namespace SingleBoostr.Game
         private static extern IntPtr SteamAPI_SteamApps_v009();
         [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.I1)]
-        private static extern bool SteamAPI_ISteamApps_BIsSubscribedApp(IntPtr self, uint appid);
+        private static extern bool SteamAPI_ISteamApps_BIsSubscribed(IntPtr self);
         [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr SteamAPI_SteamUtils_v011();
         [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -32,6 +32,28 @@ namespace SingleBoostr.Game
         private static extern bool SteamAPI_ISteamUser_BLoggedOn(IntPtr self);
         [DllImport("steam_api64.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern ulong SteamAPI_ISteamUser_GetSteamID(IntPtr self);
+
+        private static string Check(Func<string> probe, Action wait)
+        {
+            for (int i = 0; ; ++i)
+            {
+                string problem = probe();
+                if (problem == null || (problem != Offline && problem != Unconfirmed) || i == 16)
+                    return problem;
+                wait();
+            }
+        }
+
+        const string Offline = "Steam is offline";
+        const string Unconfirmed = "Steam did not confirm a license for this account";
+        private static string Probe(IntPtr user, IntPtr apps, IntPtr utils, uint id, ulong steamId)
+        {
+            SteamAPI_RunCallbacks();
+            if (!SteamAPI_ISteamUser_BLoggedOn(user)) return Offline;
+            if (SteamAPI_ISteamUser_GetSteamID(user) != steamId) return "Steam account changed";
+            if (SteamAPI_ISteamUtils_GetAppID(utils) != id) return "Steam reported a different game ID";
+            return SteamAPI_ISteamApps_BIsSubscribed(apps) ? null : Unconfirmed;
+        }
 
         private static int Main(string[] args)
         {
@@ -84,28 +106,30 @@ namespace SingleBoostr.Game
                 IntPtr user = SteamAPI_SteamUser_v023();
                 IntPtr apps = SteamAPI_SteamApps_v009();
                 IntPtr utils = SteamAPI_SteamUtils_v011();
-                string reason = null;
-                if (user == IntPtr.Zero || apps == IntPtr.Zero || utils == IntPtr.Zero) reason = "Steam interfaces unavailable";
-                else if (!SteamAPI_ISteamUser_BLoggedOn(user)) reason = "Steam is offline";
-                else if (SteamAPI_ISteamUser_GetSteamID(user) != steamId) reason = "Steam account changed";
-                else if (SteamAPI_ISteamUtils_GetAppID(utils) != id) reason = "Steam reported a different game ID";
-                else if (!SteamAPI_ISteamApps_BIsSubscribedApp(apps, id)) reason = "Steam did not confirm a license for this account";
-                if (reason != null)
+                if (user == IntPtr.Zero || apps == IntPtr.Zero || utils == IntPtr.Zero)
                 {
-                    Console.WriteLine("ERROR " + reason + " (AppID " + id + ")");
+                    Console.WriteLine("ERROR Steam interfaces unavailable (AppID " + id + ")");
                     return 4;
                 }
                 using (var parent = Process.GetProcessById(parentId))
                 {
-                    if (parent.HasExited) return 5;
-                    Console.WriteLine("READY");
-                    Console.Out.Flush();
-                    while (!parent.HasExited && SteamAPI_ISteamUser_BLoggedOn(user))
+                    bool ready = false;
+                    while (!parent.HasExited)
                     {
-                        SteamAPI_RunCallbacks();
-                        if (SteamAPI_ISteamUser_GetSteamID(user) != steamId ||
-                            SteamAPI_ISteamUtils_GetAppID(utils) != id ||
-                            !SteamAPI_ISteamApps_BIsSubscribedApp(apps, id)) return 4;
+                        string reason = Check(
+                            delegate { return parent.HasExited ? "Parent closed" : Probe(user, apps, utils, id, steamId); },
+                            delegate { Thread.Sleep(250); });
+                        if (reason != null)
+                        {
+                            Console.WriteLine("ERROR " + reason + " (AppID " + id + ")");
+                            return 4;
+                        }
+                        if (!ready)
+                        {
+                            Console.WriteLine("READY");
+                            Console.Out.Flush();
+                            ready = true;
+                        }
                         Thread.Sleep(500);
                     }
                 }

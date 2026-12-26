@@ -68,6 +68,45 @@ jobs:
           & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist\SingleBoostr.Game.exe compat\GameHelper.cs
           if ($LASTEXITCODE) { throw "Helper failed" }
           Copy-Item sdk/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll dist
+          @'
+          using System;
+          using System.Reflection;
+          using System.Runtime.InteropServices;
+          class Test {
+            [DllImport("kernel32.dll")] static extern IntPtr LoadLibrary(string path);
+            [DllImport("kernel32.dll", CharSet=CharSet.Ansi, ExactSpelling=true)] static extern IntPtr GetProcAddress(IntPtr lib, string name);
+            static int Main() {
+              var asm = Assembly.LoadFrom("SingleBoostr.Game.exe");
+              var type = asm.GetType("SingleBoostr.Game.Program");
+              var flags = BindingFlags.Static | BindingFlags.NonPublic;
+              var lib = LoadLibrary("steam_api64.dll");
+              foreach (var m in type.GetMethods(flags))
+                if (m.Name.StartsWith("SteamAPI_") && GetProcAddress(lib,m.Name)==IntPtr.Zero)
+                  throw new Exception("Missing SDK export " + m.Name);
+              var check = type.GetMethod("Check",flags);
+              int n = 0;
+              Action wait = delegate { n++; };
+              foreach (string transient in new[]{"Steam is offline","Steam did not confirm a license for this account"}) {
+                n = 0;
+                Func<string> delayed = delegate { return n < 3 ? transient : null; };
+                if (check.Invoke(null,new object[]{delayed,wait}) != null || n!=3) return 1;
+                n = 0;
+                Func<string> denied = delegate { return transient; };
+                if ((string)check.Invoke(null,new object[]{denied,wait}) != transient || n!=16) return 2;
+              }
+              Func<string> mismatch = delegate { return "Steam account changed"; };
+              n = 0;
+              return (string)check.Invoke(null,new object[]{mismatch,wait}) == "Steam account changed" && n==0 ? 0 : 3;
+            }
+          }
+          '@ | Set-Content Check.cs
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /out:dist\Check.exe Check.cs
+          if ($LASTEXITCODE) { throw "Test compile failed" }
+          Push-Location dist
+          ./Check.exe
+          if ($LASTEXITCODE) { throw "Steam helper tests failed" }
+          Remove-Item Check.exe
+          Pop-Location
           Copy-Item sdk/LICENSE.txt dist/Steamworks.NET-LICENSE.txt
           Copy-Item upstream/LICENSE dist
           Copy-Item compat/Dashboard.html dist
