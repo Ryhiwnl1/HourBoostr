@@ -50,7 +50,7 @@ namespace SingleBoostr
                         Config.Settings.VACWarningDisplayed = true;
                         var timer = new Timer { Interval = 3000 };
                         home.Shown += (s, e) => timer.Start();
-                        timer.Tick += (s, e) => { timer.Stop(); Environment.ExitCode = home.StartupCompleted ? 0 : 2; home.Close(); };
+                        timer.Tick += (s, e) => { timer.Stop(); Environment.ExitCode = home.StartupCompleted && home.TestRestartTimer() ? 0 : 2; home.Close(); };
                     }
                     Application.Run(home);
                 }
@@ -97,6 +97,7 @@ s=region(s,"        public bool SaveSettings()","        public void AddBrowserS
                 try { File.Copy(Const.SingleBoostr.SETTINGS_FILE, Const.SingleBoostr.SETTINGS_FILE + ".invalid", true); } catch { }
             }
             Settings = new Settings();
+            Settings.Verify();
             return false;
         }''')
 s=region(s,"        public async Task<bool> DownloadAppList()","        private void SettingsForm_Load",'''        public async Task<bool> DownloadAppList()
@@ -114,8 +115,17 @@ s=region(s,"        private async void LblDownloadNewAppList_Click","        pri
 write(p,s)
 p="SingleBoostr/Objects/Settings.cs"
 s=read(p)
-s=replace(s,"        public void Verify()\n        {","""        public void Verify()
+s=replace(s,"        public void Verify()\n        {","""
+        public bool StandardRestartConfigured { get; set; }
+        public void Verify()
         {
+            if (!StandardRestartConfigured)
+            {
+                RestartGames = true;
+                RestartGamesTime = 5;
+                RestartGamesAtRandom = false;
+                StandardRestartConfigured = true;
+            }
             if (ChatResponses == null) ChatResponses = new List<string>();
             if (GameHistoryIds == null) GameHistoryIds = new List<uint>();
             if (BlacklistedCardGames == null) BlacklistedCardGames = new List<uint>();
@@ -297,14 +307,43 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
             }
         }
 
-        private void TmrRestartApp_Tick(object sender, EventArgs e) { TmrRestartApp.Stop(); }''')
-s=region(s,"        private void StartApps(Session session)","        private async void StartCardsFarming",'''        private async void StartApps(Session session)
+        private int runVersion;
+
+        private void ScheduleRestart()
+        {
+            TmrRestartApp.Stop();
+            if (_appExiting || _activeSession != Session.Idle || !Program.Config.Settings.RestartGames) return;
+            TmrRestartApp.Interval = checked(60000 * Program.Config.Settings.RestartGamesTime);
+            TmrRestartApp.Start();
+        }
+
+        internal bool TestRestartTimer()
+        {
+            if (_activeSession != Session.None || _appListActive.Count != 0 || !StartupCompleted) return false;
+            _activeSession = Session.Idle;
+            ScheduleRestart();
+            bool ok = TmrRestartApp.Enabled && TmrRestartApp.Interval == 300000 &&
+                !Program.Config.Settings.RestartGamesAtRandom;
+            StopApps();
+            return ok && !TmrRestartApp.Enabled && _activeSession == Session.None;
+        }
+
+        private void TmrRestartApp_Tick(object sender, EventArgs e)
+        {
+            TmrRestartApp.Stop();
+            if (_appExiting || _activeSession != Session.Idle || !Program.Config.Settings.RestartGames) return;
+            if (_startingHelpers) { ScheduleRestart(); return; }
+            if (_appListActive.Count == 0) { StopApps(); return; }
+            StartApps(Session.Idle, true);
+        }''')
+s=region(s,"        private void StartApps(Session session)","        private async void StartCardsFarming",'''        private async void StartApps(Session session, bool restarting = false)
         {
             if (_remote != null && !_remote.HasExited) { MessageBox.Show("Close the No-install window first."); return; }
             if (_startingHelpers || _appListActive.Count == 0) return;
             if (session != Session.Idle) return;
             if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
             {
+                if (restarting) StopApps();
                 MessageBox.Show("The active Steam account changed. Refresh the library first.", "SingleBoostr");
                 return;
             }
@@ -314,15 +353,31 @@ s=region(s,"        private void StartApps(Session session)","        private as
                 return;
             }
             _startingHelpers = true;
-            ShowWindow(WindowPanel.Loading);
+            int version = ++runVersion;
             try
             {
+                var batch = _appListActive.ToList();
+                if (restarting)
+                {
+                    TmrCheckProcess.Stop();
+                    if (Program.Config.Settings.RestartGamesAtRandom)
+                        batch = new List<App> { batch[Utils.GetRandom().Next(batch.Count)] };
+                    foreach (var previous in batch) DropHelper(previous);
+                    DisplayConnections();
+                    PanelIdleStartedListGames.Items.Add("Restarting " + batch.Count + " games...");
+                    await Task.Delay(2000);
+                    if (_appExiting || version != runVersion) return;
+                    if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
+                        throw new InvalidOperationException("Steam account changed during restart.");
+                    _appListActive.AddRange(batch);
+                }
+                else ShowWindow(WindowPanel.Loading);
                 var failures = new List<string>();
-                foreach (var app in _appListActive.ToList())
+                foreach (var app in batch)
                 {
                     try
                     {
-                        ShowLoadingText("Connecting " + app.Name);
+                        if (!restarting) ShowLoadingText("Connecting " + app.Name);
                         string folder = Path.Combine(Path.GetTempPath(), "SingleBoostr-" + Guid.NewGuid().ToString("N"));
                         Directory.CreateDirectory(folder);
                         _helperDirectories[app.Appid] = folder;
@@ -340,6 +395,7 @@ s=region(s,"        private void StartApps(Session session)","        private as
                         var line = app.Process.StandardOutput.ReadLineAsync();
                         if (await Task.WhenAny(line, Task.Delay(15000)) != line)
                             throw new InvalidOperationException("Steam connection timed out for " + app.Name);
+                        if (_appExiting || version != runVersion) return;
                         string reply = await line;
                         if (app.Process.HasExited && (reply == "READY" || reply == null)) reply = HelperExit(app);
                         if (reply != "READY")
@@ -348,18 +404,19 @@ s=region(s,"        private void StartApps(Session session)","        private as
                     }
                     catch (Exception problem)
                     {
-                        if (_appExiting) return;
+                        if (_appExiting || version != runVersion) return;
                         failures.Add(app.GetIdAndName() + " — " + problem.Message);
                         DropHelper(app);
                     }
                 }
                 if (_appListActive.Count == 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
-                _idleTimeStarted = DateTime.Now;
+                if (!restarting) _idleTimeStarted = DateTime.Now;
                 _activeSession = session;
                 DisplayConnections();
                 ShowWindow(WindowPanel.IdleStarted);
                 TmrIdleTime.Start();
                 TmrCheckProcess.Start();
+                ScheduleRestart();
                 if (failures.Count > 0) MessageBox.Show(string.Join(Environment.NewLine, failures), "Skipped games — other connections remain open");
             }
             catch (Exception ex)
@@ -376,6 +433,7 @@ s=region(s,"        private void StartApps(Session session)","        private as
 
         private void StopApps(bool killSession = true)
         {
+            ++runVersion;
             TmrCheckCardProgress.Stop();
             TmrCardBatchCheck.Stop();
             TmrCheckProcess.Stop();

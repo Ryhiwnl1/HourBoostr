@@ -65,7 +65,7 @@
                 StartApps(Session.Idle);
                 return "{}";
             }
-            if (path == "/stop" && !_startingHelpers)
+            if (path == "/stop" && (!_startingHelpers || _activeSession == Session.Idle))
             {
                 if (separate) _remote.CloseMainWindow();
                 else if (_activeSession == Session.Idle) StopApps();
@@ -78,11 +78,11 @@
             return Newtonsoft.Json.JsonConvert.SerializeObject(new {
                 state,
                 start = !busy && _loadedAccount != 0 && _appListSelected.Count > 0 && _appListSelected.Count <= Const.Steam.MAX_GAMES,
-                stop = !_startingHelpers && (separate || _activeSession == Session.Idle),
+                stop = separate || _activeSession == Session.Idle,
                 selected = _appListSelected.Select(x => x.GetIdAndName()).ToArray(),
                 games = separate ? requestedGames : live.Select(x => x.GetIdAndName()).ToArray(),
                 elapsed = separate ? (DateTime.UtcNow - _remote.StartTime.ToUniversalTime()).TotalSeconds :
-                    live.Count == 0 ? 0 : (DateTime.UtcNow - live.Min(x => x.Process.StartTime.ToUniversalTime())).TotalSeconds,
+                    _activeSession != Session.Idle ? 0 : (DateTime.Now - _idleTimeStarted).TotalSeconds,
                 separate
             });
         }
