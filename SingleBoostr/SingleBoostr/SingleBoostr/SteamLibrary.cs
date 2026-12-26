@@ -166,26 +166,10 @@ namespace SingleBoostr
             foreach (var g in ReadInstalled().Concat(ReadCache(ManualPath)).Concat(owned))
                 if (g != null && g.appid > 0 && !string.IsNullOrWhiteSpace(g.name)) merged[g.appid] = g;
             Status = live ? owned.Count + " owned games from Steam"
-                : why + " — " + owned.Count + " cached games; installed/manual games are labeled.";
+                : why + " — " + owned.Count + " cached games; installed and manual entries can also appear.";
             return merged.Values.OrderBy(g => g.name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
-        internal static async Task<Dictionary<uint,int>> Minutes(ulong account)
-        {
-            var totals = new Dictionary<uint,int>();
-            if (account == 0 || !DetectAccount() || account != AccountId) return totals;
-            string key = Environment.GetEnvironmentVariable("STEAM_WEB_API_KEY") ?? "";
-            if (string.IsNullOrWhiteSpace(key) && File.Exists(CachePath)) key = File.ReadAllText(CachePath);
-            key = key.Trim();
-            if (!Regex.IsMatch(key, "^[A-Fa-f0-9]{32}$")) return totals;
-            var url = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?steamid=" +
-                account.ToString(CultureInfo.InvariantCulture) + "&include_played_free_games=1&key=" + key;
-            var json = JObject.Parse(await Client.GetStringAsync(url));
-            var games = json["response"]?["games"] as JArray;
-            if (games != null) foreach (var g in games)
-                if (g["appid"] != null && g["playtime_forever"] != null) totals[(uint)g["appid"]] = (int)g["playtime_forever"];
-            return totals;
-        }
         internal static async Task<App> Add(uint id)
         {
             if (id == 0 || AccountId == 0) return null;

@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE -ne 3 -or $answer -notlike "ERROR Open Steam*") { throw "Expected Steam-not-running error" }
           Remove-Item dist/steam_appid.txt -ErrorAction SilentlyContinue
           $global:LASTEXITCODE=0
-      - name: Open the packaged UI without Steam, check live timer, close
+      - name: Click Yes and Idle, verify classic rows and session timer, close
         run: |
           $p = Start-Process "$pwd/dist/SingleBoostr.exe" -ArgumentList '--smoke-test' -PassThru
           if (!$p.WaitForExit(20000)) { $p.Kill(); throw "Timeout" }
@@ -60,6 +60,6 @@ jobs:
           } finally { Remove-Item $key -Force }
       - uses: actions/upload-artifact@v4
         with:
-          name: SingleBoostr-321-Classic
+          name: SingleBoostr-321-Original-Layout
           path: dist/
           if-no-files-found: error

@@ -89,13 +89,27 @@ namespace SingleBoostr
             if (!Program.Smoke && IsDuplicateAlreadyRunning()) { Close(); return; }
             PanelStartBtnCards.Enabled = false;
             ToolTip.SetToolTip(PanelStartBtnCards, "Legacy browser card login is disabled.");
-            PanelIdleTxtSearch.Width = 185;
-            var add = new Button { Text = "Add ID", Left = 201, Top = 116, Width = 60, Height = 28, ForeColor = Color.Black, BackColor = Color.White };
-            var refresh = new Button { Text = "Reload", Left = 262, Top = 116, Width = 62, Height = 28, ForeColor = Color.Black, BackColor = Color.White };
-            add.Click += async (o,e2) => { add.Enabled = false; try { await AddByAppId(); } finally { add.Enabled = true; } };
-            refresh.Click += async (o,e2) => { if (_startingHelpers || _activeSession != Session.None) return;
-                try { await ReloadLibrary(true); MessageBox.Show(SteamLibrary.Status); } catch (Exception ex) { MessageBox.Show(ex.Message); } };
-            PanelIdle.Controls.Add(add); PanelIdle.Controls.Add(refresh); add.BringToFront(); refresh.BringToFront();
+            var menu = new ContextMenuStrip();
+            var add = menu.Items.Add("Add AppID from search");
+            var refresh = menu.Items.Add("Reload library");
+            PanelIdleListGames.ContextMenuStrip = menu;
+            add.Click += async (o,e2) => {
+                if (_startingHelpers || _activeSession != Session.None || !add.Enabled) return;
+                add.Enabled = refresh.Enabled = false;
+                try { await AddByAppId(); } finally { add.Enabled = refresh.Enabled = true; }
+            };
+            refresh.Click += async (o,e2) => {
+                if (_startingHelpers || _activeSession != Session.None || !refresh.Enabled) return;
+                add.Enabled = refresh.Enabled = false;
+                try { await ReloadLibrary(true); MessageBox.Show(SteamLibrary.Status); }
+                catch (Exception ex) { MessageBox.Show(ex.Message); }
+                finally { add.Enabled = refresh.Enabled = true; }
+            };
+            PanelIdleTxtSearch.KeyDown += (o, key) => {
+                if (key.KeyCode == Keys.Enter) { key.SuppressKeyPress = true; add.PerformClick(); }
+                if (key.KeyCode == Keys.F5) { key.SuppressKeyPress = true; refresh.PerformClick(); }
+            };
+            ToolTip.SetToolTip(PanelIdleTxtSearch, "Enter a numeric AppID and press Enter to add. F5 reloads the library.");
             if (Program.Smoke) _settings.Settings.VACWarningDisplayed = false;
         /*Here we're just setting a placeholder text for the AppSearch textbox in the Idle panel*/
             if (!PanelIdleTxtSearch.IsDisposed)
@@ -422,37 +436,10 @@ namespace SingleBoostr
             catch { return "Unable to read helper exit code"; }
         }
 
-        private DateTime nextTotals;
-        private bool checking;
-        private Dictionary<uint,int> totals = new Dictionary<uint,int>();
-        private async void UpdateTotals()
-        {
-            if (checking || DateTime.UtcNow < nextTotals || _startingHelpers || _activeSession != Session.Idle) return;
-            int version = runVersion;
-            checking = true;
-            nextTotals = DateTime.UtcNow.AddMinutes(1);
-            try {
-                var fresh = await SteamLibrary.Minutes(_loadedAccount);
-                if (version == runVersion) totals = fresh;
-            } catch { if (version == runVersion) totals.Clear(); }
-            finally { checking = false; }
-        }
-        internal static string TimerRow(string title, int seconds, int? minutes)
-        {
-            return TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(@"d\.hh\:mm\:ss") + " | " + title + " | Steam: " +
-                (minutes.HasValue ? minutes.Value + " min" : "unavailable");
-        }
         private void DisplayConnections()
         {
             PanelIdleStartedListGames.Items.Clear();
-            PanelIdleStartedListGames.HorizontalScrollbar = true;
-            foreach (var a in _appListActive) {
-                int m;
-                try {
-                    var age = (int)(DateTime.UtcNow - a.process.StartTime.ToUniversalTime()).TotalSeconds;
-                    PanelIdleStartedListGames.Items.Add(TimerRow(a.name,age,totals.TryGetValue(a.appid,out m) ? (int?)m : null));
-                } catch { PanelIdleStartedListGames.Items.Add("Checking " + a.name); }
-            }
+            PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(o => o.GetIdAndName()).Cast<string>().ToArray());
         }
 
         private void DropHelper(App app)
@@ -489,7 +476,17 @@ namespace SingleBoostr
             PanelStartBtnIdle.PerformClick();
             if (_activeWindow != WindowPanel.Idle) return false;
             if (Program.Fixture && (!_appListSelected.Any(g => g.appid == 240) || !_appList.Any(g => g.appid == 4000))) return false;
-            if (!TimerRow("Game",61,50).Contains("00:01:01 | Game | Steam: 50 min")) return false;
+            _appListActive.Add(new App { appid = 240, name = "Counter-Strike: Source" });
+            _appListActive.Add(new App { appid = 4000, name = "Garry's Mod" });
+            _idleTimeStarted = DateTime.Now;
+            DisplayConnections();
+            ShowWindow(WindowPanel.IdleStarted);
+            TmrIdleTime_Tick(this,EventArgs.Empty);
+            if (!PanelIdleStartedListGames.Visible || PanelIdleStartedListGames.Items.Count != 2 ||
+                (string)PanelIdleStartedListGames.Items[0] != "240 | Counter-Strike: Source" ||
+                (string)PanelIdleStartedListGames.Items[1] != "4000 | Garry's Mod" ||
+                !PanelIdleStartedLblIdleTime.Text.StartsWith("You've been idling for ") ||
+                TmrIdleTime.Interval != 250) return false;
             _activeSession = Session.Idle;
             ScheduleRestart();
             bool ok = TmrRestartApp.Enabled && TmrRestartApp.Interval >= 3600000 &&
@@ -508,13 +505,6 @@ namespace SingleBoostr
         }
         private void TmrIdleTime_Tick(object sender, EventArgs e)
         {
-            if (_activeSession == Session.Idle && !_startingHelpers) {
-                UpdateTotals();
-                int top = PanelIdleStartedListGames.TopIndex;
-                PanelIdleStartedListGames.BeginUpdate();
-                try { DisplayConnections(); if (top >= 0 && top < PanelIdleStartedListGames.Items.Count) PanelIdleStartedListGames.TopIndex = top; }
-                finally { PanelIdleStartedListGames.EndUpdate(); }
-            }
             var elapsedDate = DateTime.Now.Subtract(_idleTimeStarted);
             PanelIdleStartedLblIdleTime.Text = $"You've been idling for {string.Format("{0:D2}:{1:D2}:{2:D2}:{3:D2}", elapsedDate.Days, elapsedDate.Hours, elapsedDate.Minutes, elapsedDate.Seconds)}";
         }
@@ -957,8 +947,7 @@ namespace SingleBoostr
                     if (_settings.Settings.RestartGamesAtRandom)
                         batch = new List<App> { batch[Utils.GetRandom().Next(batch.Count)] };
                     foreach (var previous in batch) DropHelper(previous);
-                    DisplayConnections();
-                    PanelIdleStartedListGames.Items.Add("Restarting " + batch.Count + " games...");
+
                     await Task.Delay(2000);
                     if (_appExiting || version != runVersion) return;
                     if (!SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount)
@@ -1008,7 +997,7 @@ namespace SingleBoostr
                 _activeSession = session;
                 DisplayConnections();
                 ShowWindow(WindowPanel.IdleStarted);
-                TmrIdleTime.Interval = 1000;
+
                 TmrIdleTime.Start();
                 TmrCheckProcess.Start();
                 ScheduleRestart();
@@ -1029,7 +1018,7 @@ namespace SingleBoostr
         private void StopApps(bool killSession = true)
         {
             ++runVersion;
-            totals.Clear(); nextTotals = DateTime.MinValue;
+
             TmrCheckCardProgress.Stop();
             TmrCardBatchCheck.Stop();
             TmrCheckProcess.Stop();
@@ -1469,10 +1458,16 @@ namespace SingleBoostr
             }
             foreach (var current in _appListSelected)
                 if (selected.Contains(current.appid) && !games.Any(g => g.appid == current.appid)) games.Add(current);
+            foreach (var game in games) game.name = ClassicName(game.name);
             _appListSelected = games.Where(a => selected.Contains(a.appid)).ToList();
             _appList = games.Where(a => !selected.Contains(a.appid)).ToList();
             SetUserInfo();
             RefreshGameList();
+        }
+
+        private static string ClassicName(string name)
+        {
+            return Regex.Replace(name ?? "", @" \[(installed|manual)\]$", "");
         }
 
         private async Task AddByAppId()
@@ -1497,6 +1492,7 @@ namespace SingleBoostr
             {
                 var app = await SteamLibrary.Add(id);
                 if (app == null) { MessageBox.Show("Sign into Steam and refresh first.", "SingleBoostr"); return; }
+                app.name = ClassicName(app.name);
                 _appListSelected.Add(app);
                 PanelIdleTxtSearch.Clear();
                 RefreshGameList();
