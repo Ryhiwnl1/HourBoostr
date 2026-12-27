@@ -52,6 +52,12 @@ namespace SingleBoostr
                             SteamLibrary.ReadGame(clear, "43") != -1 || SteamLibrary.CountClear(2, 240, true) != 0 ||
                             SteamLibrary.CountClear(2, -1, true) != 0 || SteamLibrary.CountClear(2, 0, false) != 0 ||
                             SteamLibrary.CountClear(2, 0, true) != 3) throw new InvalidOperationException("Resume test failed");
+                        var sample = Newtonsoft.Json.JsonConvert.SerializeObject(new { response = new { games = new object[] {
+                            new { appid = 240, playtime_forever = 93 }, new { appid = 976730 }, new { appid = 5, playtime_forever = 0 }
+                        } } });
+                        var minutes = SteamLibrary.ReadMinutes(sample);
+                        if (minutes[240] != 93 || minutes.ContainsKey(976730) || minutes[5] != 0 ||
+                            SteamLibrary.ReadMinutes(clear) != null) throw new InvalidOperationException("Steam minutes test failed");
                         Config.Settings.VACWarningDisplayed = true;
                         var timer = new Timer { Interval = 3000 };
                         home.Shown += (s, e) => timer.Start();
@@ -161,6 +167,11 @@ s=region(s,"            if (!File.Exists(Const.SingleBoostr.IDLER_EXE))","      
             var checkStatus = new Button { Text = "Check Steam Status", Location = new Point(615, 119), Size = new Size(195, 35),
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37,37,37), ForeColor = Color.White };
             PanelIdleStarted.Controls.Add(checkStatus);
+            PanelIdleStarted.Controls.Add(_hourStatus);
+            _hourStatus.BringToFront();
+            PanelIdleStartedListGames.HorizontalScrollbar = true;
+            _hourTimer.Tick += ReadHours;
+            Disposed += (sender2,args2) => _hourTimer.Dispose();
             checkStatus.BringToFront();
             checkStatus.Click += async (o, a) =>
             {
@@ -271,7 +282,7 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
                     TmrIdleTime.Stop();
                     PanelIdleStartedLblIdleTime.Text = "Paused • waiting for Steam";
                     PanelIdleStartedListGames.Items.Clear();
-                    foreach (var app in _resumeGames) PanelIdleStartedListGames.Items.Add("Paused | " + app.GetIdAndName());
+                    DisplayConnections();
                 }
                 if (!_waiting) return;
                 PanelIdleStartedLblIdleTime.Text = game == -2 ? "Paused • Web API key needed" :
@@ -281,6 +292,7 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
                     "Paused • clear checks " + _clearChecks + "/3";
                 if (_clearChecks < 3 || !SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount) return;
                 TmrCheckProcess.Stop();
+                _hourTimer.Stop();
                 _appListActive = _resumeGames.ToList();
                 _activeSession = Session.None;
                 StartApps(Session.Idle);
@@ -289,10 +301,43 @@ s=region(s,"        private void TmrCheckProcess_Tick","        private void Tmr
             finally { _checking = false; }
         }
 
+        private readonly System.Windows.Forms.Timer _hourTimer = new System.Windows.Forms.Timer { Interval = 300000 };
+        private readonly Label _hourStatus = new Label { Location = new Point(615, 163), Size = new Size(199, 115), ForeColor = Color.White };
+        private Dictionary<uint,int> _minutes = new Dictionary<uint,int>();
+        private string _lastRead = "";
+        private async void ReadHours(object sender, EventArgs args)
+        {
+            int generation = _generation;
+            var values = await SteamLibrary.GetMinutes(_loadedAccount);
+            if (_appExiting || generation != _generation || _activeSession != Session.Idle) return;
+            if (values != null)
+            {
+                _minutes = values;
+                _lastRead = DateTime.Now.ToString("HH:mm:ss");
+                _hourStatus.Text = "Steam totals checked at " + _lastRead + Environment.NewLine + "Every 5 min (VPS time)" + Environment.NewLine + "— = no Steam total";
+                DisplayConnections();
+            }
+            else _hourStatus.Text = "Steam hours unavailable. Check API key or connection." + Environment.NewLine +
+                (_lastRead.Length > 0 ? "Last read: " + _lastRead : "Retry in 5 min");
+        }
+
         private void DisplayConnections()
         {
-            PanelIdleStartedListGames.Items.Clear();
-            PanelIdleStartedListGames.Items.AddRange(_appListActive.Select(a => "Connected | " + a.GetIdAndName()).Cast<string>().ToArray());
+            int scroll = PanelIdleStartedListGames.TopIndex;
+            PanelIdleStartedListGames.BeginUpdate();
+            try
+            {
+                PanelIdleStartedListGames.Items.Clear();
+                foreach (var a in _resumeGames)
+                {
+                    int minutes;
+                    string total = _minutes.TryGetValue(a.Appid, out minutes) ? (minutes / 60) + "h " + (minutes % 60) + "m" : "—";
+                    string state = _waiting ? "Paused" : _appListActive.Contains(a) ? "Connected" : "Stopped";
+                    PanelIdleStartedListGames.Items.Add(total + " | " + state + " | " + a.GetIdAndName());
+                }
+                if (scroll >= 0 && scroll < PanelIdleStartedListGames.Items.Count) PanelIdleStartedListGames.TopIndex = scroll;
+            }
+            finally { PanelIdleStartedListGames.EndUpdate(); }
         }
 
         private void DropHelper(App app)
@@ -379,6 +424,9 @@ s=region(s,"        private void StartApps(Session session)","        private as
                 ShowWindow(WindowPanel.IdleStarted);
                 TmrIdleTime.Start();
                 TmrCheckProcess.Start();
+                _hourStatus.Text = "Checking Steam totals…";
+                _hourTimer.Start();
+                ReadHours(this, EventArgs.Empty);
                 if (failures.Count > 0) MessageBox.Show(string.Join(Environment.NewLine, failures), "Skipped games — other connections remain open");
             }
             catch (Exception ex)
@@ -399,6 +447,9 @@ s=region(s,"        private void StartApps(Session session)","        private as
             _waiting = _seenPlaying = false;
             _clearChecks = 0;
             _resumeGames.Clear();
+            _hourTimer.Stop();
+            _minutes.Clear();
+            _lastRead = "";
             TmrCheckCardProgress.Stop();
             TmrCardBatchCheck.Stop();
             TmrCheckProcess.Stop();
@@ -497,7 +548,41 @@ s=read(p)
 s=replace(s, '<Compile Include="Program.cs" />', '<Compile Include="Program.cs" />\n    <Compile Include="SteamLibrary.cs" />')
 write(p,s)
 library=(here/"SteamLibrary.cs").read_text()
-library=replace(library, "        internal static string DescribeStatus", '''        internal static int CountClear(int previous, long game, bool seen)
+library=replace(library, "        internal static string DescribeStatus", '''        internal static Dictionary<uint,int> ReadMinutes(string json)
+        {
+            var games = JObject.Parse(json)["response"]?["games"] as JArray;
+            if (games == null) return null;
+            var result = new Dictionary<uint,int>();
+            foreach (var g in games)
+            {
+                uint id = (uint?)g["appid"] ?? 0;
+                int? minutes = (int?)g["playtime_forever"];
+                if (id > 0 && minutes.HasValue && minutes.Value >= 0) result[id] = minutes.Value;
+            }
+            return result;
+        }
+
+        internal static async Task<Dictionary<uint,int>> GetMinutes(ulong account)
+        {
+            try
+            {
+                if (!DetectAccount() || account != AccountId) return null;
+                string key = Environment.GetEnvironmentVariable("STEAM_WEB_API_KEY") ?? "";
+                if (string.IsNullOrWhiteSpace(key) && File.Exists(CachePath)) key = File.ReadAllText(CachePath);
+                key = key.Trim();
+                if (!Regex.IsMatch(key, "^[A-Fa-f0-9]{32}$")) return null;
+                string url = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?steamid=" +
+                    account.ToString(CultureInfo.InvariantCulture) + "&include_played_free_games=1&key=" + key;
+                using (var response = await Client.GetAsync(url))
+                {
+                    if (!response.IsSuccessStatusCode) return null;
+                    return ReadMinutes(await response.Content.ReadAsStringAsync());
+                }
+            }
+            catch { return null; }
+        }
+
+        internal static int CountClear(int previous, long game, bool seen)
             => game == 0 && seen ? Math.Min(3, previous + 1) : 0;
 
         internal static long ReadGame(string json, string id)
