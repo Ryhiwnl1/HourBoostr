@@ -47,6 +47,11 @@ namespace SingleBoostr
                             SteamLibrary.DescribeStatus(visible, "43").Contains("976730") ||
                             !SteamLibrary.DescribeStatus(Newtonsoft.Json.JsonConvert.SerializeObject(new { response = new { players = new[] { new { steamid = "42" } } } }), "42").Contains("no visible"))
                             throw new InvalidOperationException("Profile status test failed");
+                        var clear = Newtonsoft.Json.JsonConvert.SerializeObject(new { response = new { players = new[] { new { steamid = "42", communityvisibilitystate = 3, personastate = 1 } } } });
+                        if (SteamLibrary.ReadGame(visible, "42") != 976730 || SteamLibrary.ReadGame(clear, "42") != 0 ||
+                            SteamLibrary.ReadGame(clear, "43") != -1 || SteamLibrary.CountClear(2, 240, true) != 0 ||
+                            SteamLibrary.CountClear(2, -1, true) != 0 || SteamLibrary.CountClear(2, 0, false) != 0 ||
+                            SteamLibrary.CountClear(2, 0, true) != 3) throw new InvalidOperationException("Resume test failed");
                         Config.Settings.VACWarningDisplayed = true;
                         var timer = new Timer { Interval = 3000 };
                         home.Shown += (s, e) => timer.Start();
@@ -239,15 +244,49 @@ s=region(s,"        private async void PanelCardsBtnLogin_Click","        privat
         }''')
 s=replace(s,'''            _donation.ShowDialog();''','''            MessageBox.Show("The original project's donation service is not used in this compatibility preview.", "SingleBoostr");''')
 s=replace(s,"            Program.Config.Settings.VACWarningDisplayed = true;","            Program.Config.Settings.VACWarningDisplayed = true;\n            Program.Config.SaveSettings();")
-s=region(s,"        private void TmrCheckProcess_Tick","        private void TmrIdleTime_Tick",'''        private void TmrCheckProcess_Tick(object sender, EventArgs e)
+s=region(s,"        private void TmrCheckProcess_Tick","        private void TmrIdleTime_Tick",'''        private int _generation, _clearChecks;
+        private bool _checking, _waiting, _seenPlaying;
+        private List<App> _resumeGames = new List<App>();
+
+        private async void TmrCheckProcess_Tick(object sender, EventArgs e)
         {
-            if (_activeSession != Session.Idle) return;
-            var stopped = _appListActive.Where(a => a.Process == null || a.Process.HasExited).ToList();
-            if (stopped.Count == 0) return;
-            foreach (var app in stopped) DropHelper(app);
-            if (_appListActive.Count == 0) StopApps();
-            else DisplayConnections();
-            MessageBox.Show(string.Join(Environment.NewLine, stopped.Select(a => a.GetIdAndName())), "Steam connections ended");
+            if (_activeSession != Session.Idle || _checking || _startingHelpers || _appExiting) return;
+            _checking = true;
+            int generation = _generation;
+            try
+            {
+                var stopped = _appListActive.Where(a => a.Process == null || a.Process.HasExited).ToList();
+                foreach (var app in stopped) DropHelper(app);
+                if (stopped.Count > 0) DisplayConnections();
+                long game = await SteamLibrary.CurrentGame(_loadedAccount);
+                if (_appExiting || generation != _generation || _activeSession != Session.Idle) return;
+                if (game > 0) _seenPlaying = true;
+                bool otherGame = game > 0 && !_resumeGames.Any(a => a.Appid == game);
+                _clearChecks = SteamLibrary.CountClear(_clearChecks, game, _seenPlaying);
+                if (!_waiting && (_appListActive.Count == 0 || otherGame || _clearChecks >= 3))
+                {
+                    foreach (var app in _appListActive.ToList()) DropHelper(app);
+                    _waiting = true;
+                    _clearChecks = 0;
+                    TmrIdleTime.Stop();
+                    PanelIdleStartedLblIdleTime.Text = "Paused • waiting for Steam";
+                    PanelIdleStartedListGames.Items.Clear();
+                    foreach (var app in _resumeGames) PanelIdleStartedListGames.Items.Add("Paused | " + app.GetIdAndName());
+                }
+                if (!_waiting) return;
+                PanelIdleStartedLblIdleTime.Text = game == -2 ? "Paused • Web API key needed" :
+                    game < 0 ? "Paused • status unavailable" :
+                    game > 0 ? "Paused • playing " + game :
+                    !_seenPlaying ? "Paused • activity unverified" :
+                    "Paused • clear checks " + _clearChecks + "/3";
+                if (_clearChecks < 3 || !SteamLibrary.DetectAccount() || SteamLibrary.AccountId != _loadedAccount) return;
+                TmrCheckProcess.Stop();
+                _appListActive = _resumeGames.ToList();
+                _activeSession = Session.None;
+                StartApps(Session.Idle);
+            }
+            catch { _clearChecks = 0; }
+            finally { _checking = false; }
         }
 
         private void DisplayConnections()
@@ -329,6 +368,11 @@ s=region(s,"        private void StartApps(Session session)","        private as
                     }
                 }
                 if (_appListActive.Count == 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
+                _generation++;
+                _resumeGames = _appListActive.ToList();
+                _clearChecks = 0;
+                _waiting = _seenPlaying = false;
+                TmrCheckProcess.Interval = 20000;
                 _idleTimeStarted = DateTime.Now;
                 _activeSession = session;
                 DisplayConnections();
@@ -351,6 +395,10 @@ s=region(s,"        private void StartApps(Session session)","        private as
 
         private void StopApps(bool killSession = true)
         {
+            _generation++;
+            _waiting = _seenPlaying = false;
+            _clearChecks = 0;
+            _resumeGames.Clear();
             TmrCheckCardProgress.Stop();
             TmrCardBatchCheck.Stop();
             TmrCheckProcess.Stop();
@@ -448,5 +496,40 @@ p="SingleBoostr/SingleBoostr.csproj"
 s=read(p)
 s=replace(s, '<Compile Include="Program.cs" />', '<Compile Include="Program.cs" />\n    <Compile Include="SteamLibrary.cs" />')
 write(p,s)
-write("SingleBoostr/SteamLibrary.cs",(here/"SteamLibrary.cs").read_text())
+library=(here/"SteamLibrary.cs").read_text()
+library=replace(library, "        internal static string DescribeStatus", '''        internal static int CountClear(int previous, long game, bool seen)
+            => game == 0 && seen ? Math.Min(3, previous + 1) : 0;
+
+        internal static long ReadGame(string json, string id)
+        {
+            var players = JObject.Parse(json)["response"]?["players"] as JArray;
+            var p = players?.FirstOrDefault(x => (string)x["steamid"] == id);
+            if (p == null) return -1;
+            long game;
+            if (p["gameid"] != null && long.TryParse((string)p["gameid"], out game) && game > 0) return game;
+            if (p["gameid"] != null && (string)p["gameid"] != "0") return -1;
+            return (int?)p["communityvisibilitystate"] == 3 && (int?)p["personastate"] > 0 ? 0 : -1;
+        }
+
+        internal static async Task<long> CurrentGame(ulong account)
+        {
+            try
+            {
+                if (!DetectAccount() || account != AccountId) return -1;
+                string key = Environment.GetEnvironmentVariable("STEAM_WEB_API_KEY") ?? "";
+                if (string.IsNullOrWhiteSpace(key) && File.Exists(CachePath)) key = File.ReadAllText(CachePath);
+                key = key.Trim();
+                if (!Regex.IsMatch(key, "^[A-Fa-f0-9]{32}$")) return -2;
+                string id = account.ToString(CultureInfo.InvariantCulture);
+                using (var response = await Client.GetAsync("https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?steamids=" + id + "&key=" + key))
+                {
+                    if (!response.IsSuccessStatusCode) return -1;
+                    return ReadGame(await response.Content.ReadAsStringAsync(), id);
+                }
+            }
+            catch { return -1; }
+        }
+
+        internal static string DescribeStatus''')
+write("SingleBoostr/SteamLibrary.cs",library)
 print("Patch applied to exact 4.2.6 release source.")
